@@ -4523,7 +4523,9 @@ static void shelfTitle(const char* title, const char* more = nullptr, bool* clic
         ImGui::SameLine(ImGui::GetContentRegionMax().x - tw - 4 * S);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 5 * S);
         ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::PushID(title); // several shelves share "Show all"
         if (ImGui::InvisibleButton(more, {tw, ImGui::GetFontSize()}) && clicked) *clicked = true;
+        ImGui::PopID();
         ImGui::GetWindowDrawList()->AddText(p, ImGui::IsItemHovered() ? accU() : col(1, 1, 1, 0.55f), more);
     }
     ImGui::Dummy({0, 4 * S});
