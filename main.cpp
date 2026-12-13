@@ -4270,6 +4270,27 @@ static void trackMenu(List& l, int i, int& removeAt) {
     if (ImGui::MenuItem("Change cover (COV)...")) { g_coverTrack = t; g_openCover = true; }
 }
 
+// Historique des pages (g_view) pour les flèches retour / avant, avec le défilement de chaque page.
+static std::vector<std::string> g_hist;
+static std::vector<float> g_histScroll;
+static int g_histPos = -1;
+static float g_scrollTo = 0;
+static int g_scrollFrames = 0;  // 2 images : la 1re, la fenêtre a encore la taille de la page précédente
+static bool g_scrollUsed = false;
+static void histGo(int d) {
+    int p = g_histPos + d;
+    if (p < 0 || p >= (int)g_hist.size()) return;
+    g_histPos = p; g_view = g_hist[p]; g_lyricsOpen = false;
+    g_scrollTo = g_histScroll[p]; g_scrollFrames = 2;
+}
+// À appeler dans la fenêtre qui défile pour la page affichée : retient sa position, la remet au retour.
+static void pageScroll() {
+    g_scrollUsed = true;
+    if (g_histPos < 0) return;
+    if (g_scrollFrames > 0) { ImGui::SetScrollY(g_scrollTo); g_scrollFrames--; }
+    else if (!g_lyricsOpen) g_histScroll[g_histPos] = ImGui::GetScrollY();
+}
+
 // Tableau des titres d'une liste : tri par colonne, filtre, glisser-déposer, menu clic droit.
 static void trackTable(List& l, const char* filter) {
     std::vector<int> idx;
@@ -4283,6 +4304,7 @@ static void trackTable(List& l, const char* filter) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{0, 0, 0, 0});
     int cols = g_set.showAlbum ? 4 : 3;
     if (ImGui::BeginTable("tracks", cols, ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate)) {
+        pageScroll();
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, 34 * S);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch, 2);
@@ -4942,17 +4964,13 @@ static void searchView() {
     trackTable(g_search, nullptr);
 }
 
-// Historique des pages (g_view) pour les flèches retour / avant.
-static std::vector<std::string> g_hist;
-static int g_histPos = -1;
-static void histGo(int d) {
-    int p = g_histPos + d;
-    if (p < 0 || p >= (int)g_hist.size()) return;
-    g_histPos = p; g_view = g_hist[p]; g_lyricsOpen = false;
-}
 static void navArrows() {
     // g_view est changé à ~25 endroits : on note chaque nouvelle page ici, une fois par image
-    if (g_histPos < 0 || g_hist[g_histPos] != g_view) { g_hist.resize(g_histPos + 1); g_hist.push_back(g_view); g_histPos++; }
+    if (g_histPos < 0 || g_hist[g_histPos] != g_view) {
+        g_hist.resize(g_histPos + 1); g_histScroll.resize(g_histPos + 1);
+        g_hist.push_back(g_view); g_histScroll.push_back(0); g_histPos++;
+        g_scrollTo = 0; g_scrollFrames = 2;  // une nouvelle page s'ouvre en haut
+    }
     ImGui::BeginDisabled(g_histPos <= 0);
     if (iconBtn("back", I_BACK, 30 * S)) histGo(-1);
     ImGui::EndDisabled();
@@ -5645,6 +5663,8 @@ static void drawUI() {
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.15f + 0.85f * k);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (1 - k) * 14 * S);
         mainView();
+        if (!g_scrollUsed) pageScroll();  // pages sans tableau de titres (accueil, stats...) : c'est ce panneau qui défile
+        g_scrollUsed = false;
         ImGui::PopStyleVar();
         ImGui::EndChild();
         ImGui::SetCursorPos({gap, tb + bodyH + gap});
@@ -5782,7 +5802,7 @@ bool app::tick() {
         if (g_amStarted && !g_set.apple) stopApple();
         for (auto& [id, m] : g_wvOut) plat::webPost(id, m);
         g_wvOut.clear();
-        if (g_has) plat::nowPlaying(g_cur.title, g_cur.artist, isPlaying());
+        if (g_has) plat::nowPlaying(g_cur.title, g_cur.artist, g_cur.image, isPlaying());
         if (g_logoDirty) { g_logoDirty = false; applyLogo(); saveSettings(); }  // logo téléchargé : appliqué depuis le fil de la fenêtre (Dock du Mac)
         if (g_fontDirty) { g_fontDirty = false; applyFont(); }  // avant NewFrame : ImGui peut changer de police ici
         updateDiscord();

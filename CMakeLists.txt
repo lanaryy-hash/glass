@@ -26,7 +26,7 @@ if(WIN32)
   target_link_options(Glass PRIVATE /DEBUG /OPT:REF /OPT:ICF)  # .pdb pour le rapport de plantage (crash.txt)
   target_compile_definitions(Glass PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(Glass PRIVATE nlohmann_json::nlohmann_json
-    dbghelp d3d11 d3dcompiler dwmapi mfplat mfuuid wininet windowscodecs shlwapi propsys version
+    dbghelp d3d11 d3dcompiler dwmapi mfplat mfuuid wininet windowscodecs shlwapi propsys version windowsapp
     ${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib)
 else()
   # macOS : GLFW + OpenGL pour la fenêtre, AVFoundation pour le son, WKWebView pour le lecteur Spotify

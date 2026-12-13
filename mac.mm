@@ -710,7 +710,7 @@ void plat::setStartup(bool on) {
     }
 }
 
-void plat::nowPlaying(const std::string& title, const std::string& artist, bool playing) {
+void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string&, bool playing) {
     static std::string last;
     static bool lastPlaying = false;
     if (title + "\n" + artist == last && playing == lastPlaying) return;

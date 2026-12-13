@@ -82,7 +82,7 @@ void setAppIcon(const uint8_t* px, int w, int h);  // icône de la fenêtre / ba
 std::string installUpdate(const fs::path& zip);    // remplace Glass par la version du zip et relance ; "" si OK, sinon l'erreur
 void setMediaKeys(bool on);
 void setStartup(bool on);
-void nowPlaying(const std::string& title, const std::string& artist, bool playing);
+void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
 }
 
 // Fourni par Glass au système.

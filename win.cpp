@@ -28,6 +28,11 @@
 #include <wrl.h>
 #include "WebView2.h"
 #include "WebView2EnvironmentOptions.h"
+#undef GetCurrentTime  // macro de windows.h qui casse les en-têtes C++/WinRT
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <systemmediatransportcontrolsinterop.h>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -437,9 +442,10 @@ void plat::webStart(int id, const std::string& html, const std::string& url, con
     ShowWindow(w.host, SW_SHOWNOACTIVATE);
     auto opts = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
     // Moins de processus et de mémoire : pas de GPU, un seul processus de rendu, pas d'isolation par site.
+    // HardwareMediaKeyHandling : sinon le lecteur caché ajoute son propre encart « Glass » vide dans l'encart multimédia de Windows.
     opts->put_AdditionalBrowserArguments(L"--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding "
                                          L"--disable-gpu --disable-gpu-compositing --renderer-process-limit=1 --disable-site-isolation-trials --disable-extensions --no-first-run "
-                                         L"--disable-features=IsolateOrigins,site-per-process,SpareRendererForSitePerProcess,msSmartScreenProtection");
+                                         L"--disable-features=IsolateOrigins,site-per-process,SpareRendererForSitePerProcess,msSmartScreenProtection,HardwareMediaKeyHandling");
     std::wstring winject = widen(inject);
     HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(nullptr, (g_dir / "webview-data").c_str(), opts.Get(),
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([id, web, nav, winject](HRESULT hr, ICoreWebView2Environment* env) -> HRESULT {
@@ -706,8 +712,50 @@ static void showTray(bool on) {
     g_trayShown = on;
 }
 
-void plat::nowPlaying(const std::string& title, const std::string& artist, bool) {  // infobulle de l'icône = titre en cours
-    if (!g_trayShown || title.empty()) return;
+// Encart multimédia de Windows (volume, écran de verrouillage) : titre, pochette, boutons ⏮ ⏯ ⏭.
+static void smtcUpdate(const std::string& title, const std::string& artist, const std::string& image, bool playing) {
+    using namespace winrt::Windows::Media;
+    static SystemMediaTransportControls smtc{nullptr};
+    static bool failed = false;
+    static std::string last;
+    static int lastPlaying = -1;
+    if (failed) return;
+    try {
+        if (!smtc) {
+            auto interop = winrt::get_activation_factory<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>();
+            winrt::check_hresult(interop->GetForWindow(g_hwnd, winrt::guid_of<SystemMediaTransportControls>(), winrt::put_abi(smtc)));
+            smtc.IsEnabled(true); smtc.IsPlayEnabled(true); smtc.IsPauseEnabled(true); smtc.IsNextEnabled(true); smtc.IsPreviousEnabled(true);
+            smtc.ButtonPressed([](auto&&, SystemMediaTransportControlsButtonPressedEventArgs const& a) {
+                auto b = a.Button();  // appelé sur un autre fil : on passe par le même chemin que les touches du clavier
+                int c = b == SystemMediaTransportControlsButton::Play || b == SystemMediaTransportControlsButton::Pause ? 1
+                      : b == SystemMediaTransportControlsButton::Next ? 2 : b == SystemMediaTransportControlsButton::Previous ? 3 : 0;
+                if (c) PostMessageW(g_hwnd, WM_HOTKEY, c, 0);
+            });
+        }
+        std::string key = title + '\n' + artist + '\n' + image;
+        if (key != last) {
+            last = key;
+            auto u = smtc.DisplayUpdater();
+            u.Type(MediaPlaybackType::Music);
+            u.MusicProperties().Title(winrt::to_hstring(title));
+            u.MusicProperties().Artist(winrt::to_hstring(artist));
+            // shortcut: seulement les pochettes en ligne, pas celles des fichiers locaux ; passer par StorageFile si besoin
+            if (image.rfind("http", 0) == 0)
+                u.Thumbnail(winrt::Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri(winrt::Windows::Foundation::Uri(winrt::to_hstring(image))));
+            else u.Thumbnail(nullptr);
+            u.Update();
+        }
+        if (lastPlaying != (int)playing) {
+            lastPlaying = playing;
+            smtc.PlaybackStatus(playing ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
+        }
+    } catch (...) { failed = true; }  // Windows sans ces fonctions (éditions N...) : on s'en passe
+}
+
+void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing) {
+    if (title.empty()) return;
+    smtcUpdate(title, artist, image, playing);
+    if (!g_trayShown) return;  // infobulle de l'icône = titre en cours
     std::wstring tip = widen(title + " - " + artist).substr(0, 120);
     if (tip != g_nid.szTip) { wcscpy_s(g_nid.szTip, tip.c_str()); Shell_NotifyIconW(NIM_MODIFY, &g_nid); }
 }
