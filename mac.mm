@@ -8,6 +8,7 @@
 #import <ImageIO/ImageIO.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <UserNotifications/UserNotifications.h>
 #include <OpenGL/gl3.h>
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -710,7 +711,25 @@ void plat::setStartup(bool on) {
     }
 }
 
-void plat::notify(const std::string&, const std::string&, const std::string&) {}  // pas encore sur Mac (le panneau « À l'écoute » montre déjà le titre)
+// Notification « nouveau titre » : seulement quand Glass n'est pas devant ; remplace la précédente (même identifiant).
+void plat::notify(const std::string& title, const std::string& text, const std::string& image) {
+    if ([NSApp isActive]) return;  // tu regardes déjà Glass
+    UNUserNotificationCenter* c = [UNUserNotificationCenter currentNotificationCenter];
+    static dispatch_once_t asked;
+    dispatch_once(&asked, ^{ [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL, NSError*) {}]; });
+    NSString *t = ns(title), *b = ns(text), *img = ns(image);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        UNMutableNotificationContent* m = [UNMutableNotificationContent new];
+        m.title = t; m.body = b;  // sans son
+        if ([img hasPrefix:@"http"]) {  // la pochette doit être un fichier : macOS la range lui-même ensuite
+            NSData* d = [NSData dataWithContentsOfURL:[NSURL URLWithString:img]];
+            NSURL* f = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[[NSUUID UUID].UUIDString stringByAppendingString:@".jpg"]];
+            if (d && [d writeToURL:f atomically:YES])
+                if (UNNotificationAttachment* a = [UNNotificationAttachment attachmentWithIdentifier:@"cover" URL:f options:nil error:nil]) m.attachments = @[a];
+        }
+        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"glass.track" content:m trigger:nil] withCompletionHandler:nil];
+    });
+}
 
 void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string&, bool playing) {
     static std::string last;

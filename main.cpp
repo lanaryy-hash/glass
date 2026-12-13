@@ -55,7 +55,7 @@ struct Settings {
     bool accentAuto = false, autoLyrics = true;  // couleur prise sur la pochette ; paroles générées si introuvables
     int fade = 0;                                // fondu enchaîné entre les titres (secondes, 0 = aucun)
     bool discord = true;                         // statut « Écoute » sur Discord
-    bool notify = true;                          // notification au changement de titre (Windows, quand Glass n'est pas devant)
+    bool notify = true;                          // notification au changement de titre, quand Glass n'est pas devant
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
     int seenVersion = 0;                         // dernière version dont les nouveautés ont été montrées
@@ -780,13 +780,32 @@ static Track spTrack(json t) {  // copie : champs absents = null
 
 static std::string firstArtist(const std::string& a);
 // Titres Deezer (radios, mix) retrouvés sur Spotify : joués par le lecteur officiel au lieu de YouTube. g_mx tenu.
+static void amPost(const json& j);
 static void spMatch(const std::string& listUri) {
-    if (!g_webOk || g_set.source == 2) return;  // pas de Spotify connecté, ou « YouTube uniquement »
+    if (g_set.source == 2) return;  // « YouTube uniquement »
+    bool apple = !g_webOk && g_amAuth && !g_amPreview;  // Spotify d'abord, sinon ton Apple Music
+    if (!g_webOk && !apple) return;
     if (List* l = findList(listUri))
-        for (auto& t : l->tracks)
-            if (t.uri.rfind("deezer:", 0) == 0)
-                send({{"cmd", "get"}, {"id", "match:" + t.uri + "\n" + listUri},
-                      {"path", "/v1/search?type=track&limit=1&q=" + urlEnc("track:" + t.title + " artist:" + t.artist)}});
+        for (auto& t : l->tracks) {
+            if (t.uri.rfind("deezer:", 0) != 0) continue;
+            std::string key = t.uri + "\n" + listUri;
+            if (apple) amPost({{"cmd", "match"}, {"key", key}, {"term", t.title + " " + t.artist}});
+            else send({{"cmd", "get"}, {"id", "match:" + key},
+                       {"path", "/v1/search?type=track&limit=1&q=" + urlEnc("track:" + t.title + " artist:" + t.artist)}});
+        }
+}
+// Réponse de Spotify ou d'Apple Music pour un titre Deezer (key = "<uri deezer>\n<liste>") : remplacé si c'est le même artiste.
+static void applyMatch(const std::string& key, const Track& found) {
+    size_t sep = key.find('\n');
+    List* l = sep == std::string::npos ? nullptr : findList(key.substr(sep + 1));
+    if (!l || found.uri.empty()) return;
+    for (auto& t : l->tracks)
+        if (t.uri == key.substr(0, sep)) {
+            std::string want = firstArtist(t.artist), got = found.artist;  // sinon c'est une reprise ou autre chose
+            std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) { return (char)tolower(c); });
+            std::transform(got.begin(), got.end(), got.begin(), [](unsigned char c) { return (char)tolower(c); });
+            if (!want.empty() && got.find(want) != std::string::npos) t = found;
+        }
 }
 
 static bool byArtist(const json& item, const std::string& artistId) {  // titre ou album dont l'artiste fait partie
@@ -982,18 +1001,8 @@ static void onEngine(const std::string& line) try {
                         l->tracks.push_back(spTrack(t));
             }
         } else if (id.rfind("match:", 0) == 0) {  // un titre Deezer trouvé sur Spotify (spMatch)
-            size_t sep = id.find('\n');
             const json& items = d["tracks"]["items"];
-            List* l = sep == std::string::npos ? nullptr : findList(id.substr(sep + 1));
-            if (l && items.is_array() && !items.empty())
-                for (auto& t : l->tracks)
-                    if (t.uri == id.substr(6, sep - 6)) {
-                        Track s = spTrack(items[0]);
-                        std::string want = firstArtist(t.artist), got = s.artist;  // même artiste, sinon c'est une reprise ou autre chose
-                        std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) { return (char)tolower(c); });
-                        std::transform(got.begin(), got.end(), got.begin(), [](unsigned char c) { return (char)tolower(c); });
-                        if (!s.uri.empty() && !want.empty() && got.find(want) != std::string::npos) t = s;
-                    }
+            if (items.is_array() && !items.empty()) applyMatch(id.substr(6), spTrack(items[0]));
         } else if (id.rfind("albums:", 0) == 0) {
             auto& v = g_albums[id.substr(7)];
             for (auto& a : d["albums"]["items"])
@@ -1889,7 +1898,7 @@ static std::vector<Track> deezerRadio(const std::string& artist) {
     json a = json::parse(plat::httpGet("https://api.deezer.com/search/artist?limit=1&q=" + urlEnc(artist)), nullptr, false);
     const json& found = jget(a, "data");
     json r = found.is_array() && !found.empty() && found[0].is_object() && found[0]["id"].is_number()
-                 ? json::parse(plat::httpGet("https://api.deezer.com/artist/" + std::to_string(found[0]["id"].get<long long>()) + "/radio?limit=50"), nullptr, false)
+                 ? json::parse(plat::httpGet("https://api.deezer.com/artist/" + std::to_string(found[0]["id"].get<long long>()) + "/radio?limit=50&t=" + std::to_string(nowId())), nullptr, false)  // t : sinon Windows renvoie la même radio depuis son cache
                  : json();
     std::vector<Track> out;
     for (auto& x : jget(r, "data")) if (Track t; deezerTrack(x, t)) out.push_back(t);
@@ -1967,12 +1976,48 @@ static void startRadio(const Track& seed) {  // g_mx tenu
     }).detach();
 }
 
+// Radio perso sans fin : un nouveau tirage (mêmes réglages) est ajouté à la suite quelques titres avant la fin. g_mx tenu.
+static bool g_radioMoreBusy = false, g_radioPlayAfter = false;
+static void moreRadio(const std::string& uri) {
+    if (g_radioMoreBusy) return;
+    g_radioMoreBusy = true;
+    std::thread([uri] {
+        auto p = radioParts(uri);
+        std::vector<Track> more = customRadio(p[0], p[1], p[2]);
+        std::lock_guard lk(g_mx);
+        g_radioMoreBusy = false;
+        List* l = findList(uri);
+        if (!l) return;
+        auto key = [](const Track& t) {  // même titre du même artiste (Deezer ou Spotify)
+            std::string k = baseTitle(t.title) + "\n" + firstArtist(t.artist);
+            std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return (char)tolower(c); });
+            return k;
+        };
+        std::set<std::string> have;
+        for (auto& t : l->tracks) have.insert(key(t));
+        size_t before = l->tracks.size();
+        for (auto& t : more) if (have.insert(key(t)).second) l->tracks.push_back(t);
+        if (g_plUri == uri) for (size_t i = before; i < l->tracks.size(); i++) g_order.push_back((int)i);
+        spMatch(uri);
+        if (g_radioPlayAfter && g_plUri == uri) {  // on était déjà au bout
+            g_radioPlayAfter = false;
+            g_status.clear();
+            playPos(l->tracks.size() > before ? g_pos + 1 : 0);  // rien de neuf : on reprend au début
+        }
+        wake();
+    }).detach();
+}
+
 static void step(int d) {
     if (d == 0 && g_has) { Track t = g_cur; startTrack(t); return; }
     if (d > 0 && !g_queue.empty()) { Track t = g_queue.front(); g_queue.pop_front(); g_tr = -1; startTrack(t); return; }
     List* l = findList(g_plUri);
     if (!l || g_order.empty()) return;
     int n = (int)g_order.size();
+    if (d > 0 && g_plUri.rfind("radio:", 0) == 0) {
+        if (g_pos + 4 >= n) moreRadio(g_plUri);  // en avance : la suite est prête, et retrouvée sur Spotify, avant la fin
+        if (g_pos + 1 >= n) { g_radioPlayAfter = true; g_status = "Radio: more songs..."; return; }
+    }
     if (d > 0 && g_pos + 1 >= n && g_set.stopAtEnd) { pausePlayback(); g_status = "End of list"; return; }
     if (d > 0 && g_pos + 1 >= n && g_set.radio && g_has && !g_cur.artist.empty()) { startRadio(g_cur); return; }
     playPos(((g_pos + d) % n + n) % n);
@@ -2203,6 +2248,12 @@ static const char* kAppleJs = R"JS((() => {
       else if (m.cmd === 'lib') {
         const pl = await all('/v1/me/library/playlists');
         post({t: 'lib', items: pl.map(p => ({id: p.id, name: (p.attributes || {}).name || 'Playlist', image: art((p.attributes || {}).artwork)}))});
+      } else if (m.cmd === 'match') {  // un titre d'une radio retrouvé dans le catalogue Apple Music
+        try {
+          const r = await mk.api.music('/v1/catalog/' + mk.storefrontId + '/search', {term: m.term, types: 'songs', limit: 1});
+          const s = ((((r && r.data) || {}).results || {}).songs || {}).data || [];
+          if (s.length) post({t: 'match', key: m.key, item: track(s[0])});
+        } catch (e) {}  // pas trouvé : le titre reste sur YouTube, sans message d'erreur
       } else if (m.cmd === 'list') {
         const tr = await all('/v1/me/library/playlists/' + m.id + '/tracks');
         post({t: 'tracks', id: m.id, items: tr.map(track)});
@@ -2277,6 +2328,8 @@ static void onApple(const json& j) {  // messages de la page Apple Music (g_mx t
             g_amPreview = false;
             if (g_amLogin) { plat::webShow(1, false); g_amLogin = false; g_status = "Apple Music connected"; }
             amPost({{"cmd", "lib"}});
+            for (auto& l : g_lists)  // radios et mix chargés avant : retrouvés sur Apple Music (si Spotify n'est pas connecté)
+                if (l.loaded && (l.uri.rfind("radio:", 0) == 0 || l.uri.rfind("mix:", 0) == 0)) spMatch(l.uri);
         }
     } else if (t == "hidden") g_amLogin = false;
     else if (t == "diag") g_amDiag = jstr(j, "msg");
@@ -2288,6 +2341,8 @@ static void onApple(const json& j) {  // messages de la page Apple Music (g_mx t
             else { l->name = jstr(it, "name"); if (l->image.empty()) l->image = jstr(it, "image"); }
             applyOverride(*l);
         }
+    } else if (t == "match") {
+        if (j.contains("item") && j["item"].is_object()) applyMatch(jstr(j, "key"), trackFrom(j["item"]));
     } else if (t == "tracks") {
         if (List* l = findList("am:" + jstr(j, "id"))) {
             l->loaded = true; l->tracks.clear();
@@ -3546,6 +3601,22 @@ static void sidebarItem(List& l, int index) {
     ImGui::PopID();
 }
 
+static std::string g_pendingPlay;  // liste à lancer dès qu'elle est chargée
+static Track g_radioFrom;           // « Start radio » sur ce titre, traité en fin d'image
+// Crée (ou retire) une radio perso, l'ajoute à la section RADIO et l'ouvre. g_mx tenu.
+static std::string makeRadio(const std::string& song, const std::string& artist, const std::string& style) {
+    // tabulation entre les champs : on ne peut pas en taper une dans les cases
+    std::string uri = "radio:" + song + "\t" + artist + "\t" + style;
+    g_lists.erase(std::remove_if(g_lists.begin(), g_lists.end(), [&](const List& x) { return x.uri == uri; }), g_lists.end());  // la même : nouveau tirage
+    List l{uri, radioName(uri)};
+    l.custom = true;
+    g_lists.push_back(l);
+    saveLinks();
+    requestTracks(g_lists.back());
+    g_view = uri; g_lyricsOpen = false;
+    return uri;
+}
+
 // Nouvelle radio : titre (avec suggestions pendant que tu tapes), artiste, style ; un seul suffit.
 static bool g_openRadio = false;
 static void radioPopup() {  // g_mx tenu
@@ -3606,15 +3677,7 @@ static void radioPopup() {  // g_mx tenu
     bool any = song[0] || artist[0] || style[0];
     ImGui::BeginDisabled(!any);
     if ((ImGui::Button("Create radio") || go) && any) {
-        // tabulation entre les champs : on ne peut pas en taper une dans les cases
-        std::string uri = std::string("radio:") + song + "\t" + artist + "\t" + style;
-        g_lists.erase(std::remove_if(g_lists.begin(), g_lists.end(), [&](const List& x) { return x.uri == uri; }), g_lists.end());  // la même : nouveau tirage
-        List l{uri, radioName(uri)};
-        l.custom = true;
-        g_lists.push_back(l);
-        saveLinks();
-        requestTracks(g_lists.back());
-        g_view = uri; g_lyricsOpen = false;
+        makeRadio(song, artist, style);
         song[0] = artist[0] = style[0] = 0;
         for (int k : {0, 1}) { sugs[k].clear(); sugFor[k].clear(); }
         ImGui::CloseCurrentPopup();
@@ -4379,13 +4442,13 @@ static void settingsView() {
     section("Window and system");
     label("Always on top");
     if (ImGui::Checkbox("##top", &g_set.topmost)) { setTopmost(); changed = true; }
+    label("Notification on song change");
+    changed |= ImGui::Checkbox("##ntf", &g_set.notify);
+    ImGui::SameLine(); ImGui::TextDisabled("(only when Glass isn't the window in front)");
 #ifdef _WIN32
     label("Close = minimize to tray");
     changed |= ImGui::Checkbox("##tray", &g_set.tray);
     ImGui::SameLine(); ImGui::TextDisabled("(music keeps playing)");
-    label("Notification on song change");
-    changed |= ImGui::Checkbox("##ntf", &g_set.notify);
-    ImGui::SameLine(); ImGui::TextDisabled("(only when Glass isn't the window in front)");
     label("Launch at Windows startup");
 #else
     label("Open at login");
@@ -4445,6 +4508,7 @@ static void trackMenu(List& l, int i, int& removeAt) {
     Track t = l.tracks[i];
     if (ImGui::MenuItem("Play next")) g_queue.push_front(t);
     if (ImGui::MenuItem("Add to queue")) g_queue.push_back(t);
+    if (!t.title.empty() && ImGui::MenuItem("Start radio")) g_radioFrom = t;  // créée plus tard : g_lists ne doit pas bouger pendant qu'on parcourt une liste
     if (ImGui::MenuItem(isFav(t.uri) ? "Remove from favorites" : "Add to favorites")) toggleFav(t);
     if (ImGui::BeginMenu("Add to playlist")) {
         for (auto& p : g_lists) if (p.own && canAdd(p, t) && ImGui::MenuItem(p.name.c_str())) addToList(p, t);
@@ -4817,7 +4881,6 @@ static bool pills(const char* id, std::initializer_list<const char*> names, int&
 }
 
 // Mix d'un artiste (sa radio Deezer) : ouvrir la liste, ou la lancer dès qu'elle est chargée.
-static std::string g_pendingPlay;  // liste à lancer dès qu'elle est chargée
 static void openMix(const std::string& artist, bool playNow) {  // g_mx tenu
     std::string uri = "mix:" + artist;
     if (!findList(uri)) { List l{uri, artist + " Mix", artistPic(artist)}; l.hidden = true; g_lists.push_back(l); }
@@ -5816,7 +5879,16 @@ static void drawUI() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     applyExtras();
     applyTrackCovers();
-    if (!g_pendingPlay.empty()) if (List* l = findList(g_pendingPlay); !l || l->loaded) { if (l && !l->tracks.empty()) play(g_pendingPlay, 0); g_pendingPlay.clear(); }
+    if (!g_radioFrom.title.empty()) { g_pendingPlay = makeRadio(g_radioFrom.title, firstArtist(g_radioFrom.artist), ""); g_radioFrom = {}; }  // lancée dès qu'elle est prête
+    if (!g_pendingPlay.empty()) {
+        static std::string waitFor; static double since = 0;
+        if (waitFor != g_pendingPlay) { waitFor = g_pendingPlay; since = now(); }
+        List* l = findList(g_pendingPlay);
+        // radio / mix : on attend un peu que le 1er titre soit retrouvé sur Spotify ou Apple Music, sinon il partirait sur YouTube
+        bool waitMatch = (g_webOk || g_amAuth) && l && l->loaded && !l->tracks.empty() && l->tracks[0].uri.rfind("deezer:", 0) == 0 && now() - since < 4;
+        if (waitMatch) g_anim = true;
+        else if (!l || l->loaded) { if (l && !l->tracks.empty()) play(g_pendingPlay, 0); g_pendingPlay.clear(); }
+    }
     updateAccent();
     drawBackground(vp);
     ImGui::SetNextWindowPos(vp->Pos); ImGui::SetNextWindowSize(vp->Size);
