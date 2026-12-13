@@ -2383,12 +2383,13 @@ static void startApple() {
 // Couleurs d'une pochette (calculées sur sa version floutée) : 4 coins + la plus vive.
 struct Palette { ImVec4 c[4], vivid; };
 struct TexJob { std::string key, src; int size; bool blur; };
-struct TexReady { std::string key, src; std::vector<uint8_t> px; int w = 0, h = 0; bool blur = false; Palette pal{}; };
+struct TexReady { std::string key, src; std::vector<uint8_t> px; int w = 0, h = 0; bool blur = false, clear = false; Palette pal{}; };
 static std::deque<TexJob> g_jobs;
 static std::vector<TexReady> g_texReady;  // décodées par les threads, envoyées à la carte graphique par la fenêtre
 static std::condition_variable g_jobCv;
 static std::map<std::string, ImTextureID> g_tex;
 static std::map<std::string, ImVec2> g_texDim;  // taille en pixels de chaque texture chargée
+static std::set<std::string> g_texClear;        // images avec des coins transparents (logo arrondi) : pas d'ombre carrée dessous
 static std::map<std::string, Palette> g_pal;
 
 static void boxBlur(std::vector<uint8_t>& p, int w, int h, int r) {
@@ -2424,6 +2425,19 @@ static Palette palette(const std::vector<uint8_t>& px, int tw, int th) {
     return pal;
 }
 
+// Coupe le bord transparent d'une image (logo, icône PNG) : sinon le fond se voit autour, en second carré.
+static bool cropClear(std::vector<uint8_t>& px, int& w, int& h) {  // true : il reste de la transparence (coins arrondis)
+    int x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        if (px[(y * w + x) * 4 + 3] > 8) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x1 < 0) return false;  // tout transparent
+    int nw = x1 - x0 + 1, nh = y1 - y0 + 1;
+    std::vector<uint8_t> out((size_t)nw * nh * 4);
+    for (int y = 0; y < nh; y++) memcpy(&out[(size_t)y * nw * 4], &px[((size_t)(y + y0) * w + x0) * 4], (size_t)nw * 4);
+    px.swap(out); w = nw; h = nh;
+    return px[3] < 250 || px[(size_t)(w - 1) * 4 + 3] < 250 || px[(size_t)(h - 1) * w * 4 + 3] < 250 || px.back() < 250;  // un coin transparent
+}
+
 static void texWorker() {
     for (;;) {
         TexJob j;
@@ -2435,6 +2449,7 @@ static void texWorker() {
         TexReady r{j.key, j.src};
         r.blur = j.blur;
         if (!plat::decodeImage(j.src, j.size, r.px, r.w, r.h)) r.px.clear();
+        else if (!j.blur) r.clear = cropClear(r.px, r.w, r.h);
         else if (j.blur) {
             boxBlur(r.px, r.w, r.h, std::max(2, std::max(r.w, r.h) / 14));
             r.pal = palette(r.px, r.w, r.h);
@@ -2449,6 +2464,7 @@ static void uploadTextures() {  // g_mx tenu, thread de la fenêtre
         if (r.px.empty()) continue;  // échec : reste à 0 (pochette par défaut)
         g_tex[r.key] = plat::makeTexture(r.px.data(), r.w, r.h);
         g_texDim[r.key] = {(float)r.w, (float)r.h};
+        if (r.clear) g_texClear.insert(r.key);
         if (r.blur) g_pal[r.src] = r.pal;
     }
     g_texReady.clear();
@@ -2516,12 +2532,9 @@ static void iconAt(ImDrawList* dl, ImVec2 center, const char* icon, float size, 
     dl->AddText(g_icons, size, center - ts * 0.5f, c, icon);
 }
 
-// Logo de Glass : l'icône a une marge transparente (16 px sur 256) autour de son carré noir ; on la coupe pour qu'il remplisse la case.
-static const ImVec2 kLogoUv0{0.0625f, 0.0625f}, kLogoUv1{0.9375f, 0.9375f};
 static void coverAt(ImDrawList* dl, const std::string& img, const std::string& uri, ImVec2 p, float sz, float round) {
     round = std::min(round, g_set.rounding * S * 0.7f);
-    bool logo = img == "icon:";
-    if (ImTextureID t = tex(img, sz > 120 * S ? 300 : 96)) { dl->AddImageRounded(t, p, p + ImVec2{sz, sz}, logo ? kLogoUv0 : ImVec2{0, 0}, logo ? kLogoUv1 : ImVec2{1, 1}, IM_COL32_WHITE, round); return; }
+    if (ImTextureID t = tex(img, sz > 120 * S ? 300 : 96)) { dl->AddImageRounded(t, p, p + ImVec2{sz, sz}, {0, 0}, {1, 1}, IM_COL32_WHITE, round); return; }
     bool liked = uri == "spotify:collection" || uri == "glass:favoris", local = uri == "local", recent = uri == "glass:recent", own = uri.rfind("glass:", 0) == 0;
     auto shade = [](float dh, float v) {  // teinte du thème, décalée pour distinguer les listes
         float h, s, b, r, g, bl;
@@ -3473,7 +3486,6 @@ static void titleBar(ImGuiViewport* vp, float tb) {
         ImVec2 d = g_texDim[ls + "|64"], uv0{0, 0}, uv1{1, 1};  // image pas carrée : on garde le centre
         if (d.x > d.y && d.x > 0) { uv0.x = (1 - d.y / d.x) / 2; uv1.x = 1 - uv0.x; }
         if (d.y > d.x && d.y > 0) { uv0.y = (1 - d.x / d.y) / 2; uv1.y = 1 - uv0.y; }
-        if (ls == "icon:") { uv0 = kLogoUv0; uv1 = kLogoUv1; }
         dl->AddImageRounded(logo, o + ImVec2{14 * S, cy - 10 * S}, o + ImVec2{34 * S, cy + 10 * S}, uv0, uv1, IM_COL32_WHITE, 5 * S);
     } else dl->AddCircleFilled(o + ImVec2{24 * S, cy}, 7 * S, accU());
     float th = g_bold->CalcTextSizeA(15 * S, FLT_MAX, 0, "Glass").y;  // centré quelle que soit la police (Segoe UI, Inter)
@@ -5267,7 +5279,8 @@ static void mainView() {
     ImVec2 p = ImGui::GetCursorScreenPos();
     bool artist = l->uri.rfind("artist:", 0) == 0, libArtist = l->uri.rfind("artist:lib:", 0) == 0;
     if (libArtist && l->image.empty()) l->image = artistPic(l->name);  // photo arrivée après l'ouverture
-    dl->AddRectFilled(p + ImVec2{4 * S, 8 * S}, p + ImVec2{hero + 4 * S, hero + 8 * S}, col(0, 0, 0, 0.35f), artist ? hero : 16 * S);  // ombre (ronde pour un artiste)
+    if (!g_texClear.count(l->image + "|300"))  // un logo aux coins transparents laisserait voir un second carré
+        dl->AddRectFilled(p + ImVec2{4 * S, 8 * S}, p + ImVec2{hero + 4 * S, hero + 8 * S}, col(0, 0, 0, 0.35f), artist ? hero : 16 * S);  // ombre (ronde pour un artiste)
     if (ImTextureID t = artist ? tex(l->image, 300) : 0) dl->AddImageRounded(t, p, p + ImVec2{hero, hero}, {0, 0}, {1, 1}, IM_COL32_WHITE, hero);
     else coverAt(dl, l->image, l->uri, p, hero, 14 * S);
     ImGui::Dummy({hero, hero});
@@ -5719,8 +5732,7 @@ static bool newsWindow(const char* id, const char* heading, const std::string& s
         g_animBg = true;
     }
     dl->PopClipRect();
-    bool icon = logoSrc() == "icon:";
-    if (ImTextureID logo = tex(logoSrc(), 64)) dl->AddImageRounded(logo, p + ImVec2{24 * S, hh * 0.5f - 24 * S}, p + ImVec2{72 * S, hh * 0.5f + 24 * S}, icon ? kLogoUv0 : ImVec2{0, 0}, icon ? kLogoUv1 : ImVec2{1, 1}, IM_COL32_WHITE, 12 * S);
+    if (ImTextureID logo = tex(logoSrc(), 64)) dl->AddImageRounded(logo, p + ImVec2{24 * S, hh * 0.5f - 24 * S}, p + ImVec2{72 * S, hh * 0.5f + 24 * S}, {0, 0}, {1, 1}, IM_COL32_WHITE, 12 * S);
     dl->AddText(g_bold, 24 * S, p + ImVec2{88 * S, hh * 0.5f - 26 * S}, IM_COL32_WHITE, heading);
     dl->AddText(ImGui::GetFont(), 14 * S, p + ImVec2{88 * S, hh * 0.5f + 4 * S}, col(1, 1, 1, 0.7f), sub.c_str());
     ImGui::Dummy({sz.x, hh + 14 * S});
