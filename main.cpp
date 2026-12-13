@@ -2315,14 +2315,14 @@ static const char *I_PLAY = u8"\uE768", *I_PAUSE = u8"\uE769", *I_PREV = u8"\uE8
                   *I_NOTE = u8"\uEC4F", *I_HEART = u8"\uEB52", *I_HEART_O = u8"\uEB51", *I_FOLDER = u8"\uE8D6", *I_MIN = u8"\uE921",
                   *I_MAX = u8"\uE922", *I_RESTORE = u8"\uE923", *I_CLOSE = u8"\uE8BB", *I_GEAR = u8"\uE713",
                   *I_LYRICS = u8"\uE720", *I_QUEUE = u8"\uE8FD", *I_MORE = u8"\uE712", *I_EDIT = u8"\uE70F",
-                  *I_MINI = u8"\uE73F", *I_EXPAND = u8"\uE740", *I_SEARCH = u8"\uE721", *I_HISTORY = u8"\uE81C", *I_LIST = u8"\uE8A4", *I_DOWNLOAD = u8"\uE896", *I_HOME = u8"\uE80F", *I_STATS = u8"\uE9D2";
+                  *I_MINI = u8"\uE73F", *I_EXPAND = u8"\uE740", *I_SEARCH = u8"\uE721", *I_HISTORY = u8"\uE81C", *I_LIST = u8"\uE8A4", *I_DOWNLOAD = u8"\uE896", *I_HOME = u8"\uE80F", *I_STATS = u8"\uE9D2", *I_BACK = u8"\uE72B", *I_FWD = u8"\uE72A";
 #else  // icônes Material Icons (fournies avec Glass.app)
 static const char *I_PLAY = u8"\uE037", *I_PAUSE = u8"\uE034", *I_PREV = u8"\uE045", *I_NEXT = u8"\uE044",
                   *I_SHUFFLE = u8"\uE043", *I_REPEAT1 = u8"\uE041", *I_VOL = u8"\uE050", *I_ADD = u8"\uE145",
                   *I_NOTE = u8"\uE405", *I_HEART = u8"\uE87D", *I_HEART_O = u8"\uE87E", *I_FOLDER = u8"\uE2C7", *I_MIN = u8"\uE931",
                   *I_MAX = u8"\uE3C6", *I_RESTORE = u8"\uE3E0", *I_CLOSE = u8"\uE5CD", *I_GEAR = u8"\uE8B8",
                   *I_LYRICS = u8"\uE029", *I_QUEUE = u8"\uE03D", *I_MORE = u8"\uE5D3", *I_EDIT = u8"\uE3C9",
-                  *I_MINI = u8"\uE911", *I_EXPAND = u8"\uF1CE", *I_SEARCH = u8"\uE8B6", *I_HISTORY = u8"\uE889", *I_LIST = u8"\uE896", *I_DOWNLOAD = u8"\uF090", *I_HOME = u8"\uE88A", *I_STATS = u8"\uE24B";
+                  *I_MINI = u8"\uE911", *I_EXPAND = u8"\uF1CE", *I_SEARCH = u8"\uE8B6", *I_HISTORY = u8"\uE889", *I_LIST = u8"\uE896", *I_DOWNLOAD = u8"\uF090", *I_HOME = u8"\uE88A", *I_STATS = u8"\uE24B", *I_BACK = u8"\uE5C4", *I_FWD = u8"\uE5C8";
 #endif
 
 static ImU32 col(float r, float g, float b, float a = 1) { return ImGui::GetColorU32(ImVec4{r, g, b, a}); }
@@ -4942,6 +4942,26 @@ static void searchView() {
     trackTable(g_search, nullptr);
 }
 
+// Historique des pages (g_view) pour les flèches retour / avant.
+static std::vector<std::string> g_hist;
+static int g_histPos = -1;
+static void histGo(int d) {
+    int p = g_histPos + d;
+    if (p < 0 || p >= (int)g_hist.size()) return;
+    g_histPos = p; g_view = g_hist[p]; g_lyricsOpen = false;
+}
+static void navArrows() {
+    // g_view est changé à ~25 endroits : on note chaque nouvelle page ici, une fois par image
+    if (g_histPos < 0 || g_hist[g_histPos] != g_view) { g_hist.resize(g_histPos + 1); g_hist.push_back(g_view); g_histPos++; }
+    ImGui::BeginDisabled(g_histPos <= 0);
+    if (iconBtn("back", I_BACK, 30 * S)) histGo(-1);
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 4 * S);
+    ImGui::BeginDisabled(g_histPos + 1 >= (int)g_hist.size());
+    if (iconBtn("fwd", I_FWD, 30 * S)) histGo(1);
+    ImGui::EndDisabled();
+}
+
 static void mainView() {
     static char filter[128];
     if (g_lyricsOpen) { lyricsView(); return; }
@@ -5614,6 +5634,7 @@ static void drawUI() {
         ImGui::EndChild();
         ImGui::SameLine(0, gap);
         ImGui::BeginChild("main", {vp->Size.x - sideW - gap * 3, bodyH}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        navArrows();
         static std::string lastView;
         static double viewT = 0;
         std::string key = g_view + (g_lyricsOpen ? "|paroles" : "");
@@ -5647,6 +5668,9 @@ static void drawUI() {
         if (dv) { g_set.vol = std::clamp(g_set.vol + dv, 0.f, 1.f); setVolume(); saveSettings(); }
     }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)) { if (g_mini) toggleMini(); g_focusSearch = true; }
+    // boutons latéraux de la souris et Alt+flèches, comme un navigateur
+    if (ImGui::IsMouseClicked(3) || ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_LeftArrow)) histGo(-1);
+    if (ImGui::IsMouseClicked(4) || ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_RightArrow)) histGo(1);
 }
 
 static void setupStyle() {
