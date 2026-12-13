@@ -162,6 +162,7 @@ static void wake() { plat::wake(); }
 static fs::path upath(const std::string& s) { return fs::u8path(s); }  // chemins en UTF-8 dans tout Glass
 static std::string ustr(const fs::path& p) { return p.u8string(); }
 static bool fileExists(const fs::path& p) { std::error_code ec; return fs::exists(p, ec); }
+static std::string lower(std::string s) { for (auto& c : s) c = (char)tolower((unsigned char)c); return s; }  // ASCII seulement
 static long long nowId() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 
 // Les champs JSON peuvent être null (titres indisponibles...) : valeurs par défaut sans exception.
@@ -462,7 +463,7 @@ static void addToList(List& l, const Track& t) {
 // ---------- fichiers locaux ----------
 static bool isAudio(const fs::path& p) {
     std::string e = ustr(p.extension());
-    std::transform(e.begin(), e.end(), e.begin(), [](unsigned char c) { return (char)tolower(c); });
+    e = lower(e);
     for (auto x : {".mp3", ".m4a", ".aac", ".flac", ".wav", ".wma", ".ogg", ".opus"}) if (e == x) return true;
     return false;
 }
@@ -801,9 +802,7 @@ static void applyMatch(const std::string& key, const Track& found) {
     if (!l || found.uri.empty()) return;
     for (auto& t : l->tracks)
         if (t.uri == key.substr(0, sep)) {
-            std::string want = firstArtist(t.artist), got = found.artist;  // sinon c'est une reprise ou autre chose
-            std::transform(want.begin(), want.end(), want.begin(), [](unsigned char c) { return (char)tolower(c); });
-            std::transform(got.begin(), got.end(), got.begin(), [](unsigned char c) { return (char)tolower(c); });
+            std::string want = lower(firstArtist(t.artist)), got = lower(found.artist);  // sinon c'est une reprise ou autre chose
             if (!want.empty() && got.find(want) != std::string::npos) t = found;
         }
 }
@@ -1185,7 +1184,7 @@ static std::vector<LyricLine> parseLrc(const std::string& text, double scale, bo
         std::string w = l.substr(l.find(']') + 1);
         w.erase(0, w.find_first_not_of(' '));
         std::string low = w;
-        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)tolower(c); });
+        low = lower(low);
         if (junkFilter && (w.empty() || w[0] == '[' || w[0] == '(' || std::any_of(std::begin(junk), std::end(junk), [&](const char* j) { return low.find(j) != std::string::npos; }))) continue;
         if (junkFilter && out.size() >= 2 && out.back().w == w && out[out.size() - 2].w == w) continue;  // boucle d'hallucination
         out.push_back({(int)((mm * 60 + ss) * 1000 * scale), w});
@@ -1217,7 +1216,7 @@ static void loadYoutube(const std::string& url, const std::string& list, const s
                 if (artist.size() > 8 && artist.compare(artist.size() - 8, 8, " - Topic") == 0) artist.resize(artist.size() - 8);  // chaînes auto de YouTube Music
                 if (!query.empty()) {  // recherche : « Artiste - Titre (official audio) » -> « Titre »
                     std::string low = name1, la = artist;
-                    for (std::string* x : {&low, &la}) std::transform(x->begin(), x->end(), x->begin(), [](unsigned char c) { return (char)tolower(c); });
+                    for (std::string* x : {&low, &la}) *x = lower(*x);
                     if (!la.empty() && low.rfind(la + " - ", 0) == 0) { name1.erase(0, la.size() + 3); low.erase(0, la.size() + 3); }
                     for (const char* junk : {" (official audio)", " (official video)", " (official music video)", " (official lyric video)", " (lyric video)", " (lyrics)", " (audio)", " (visualizer)", " [official audio]", " [official video]", " [official music video]"})
                         if (size_t p = low.find(junk); p != std::string::npos) { name1.erase(p, strlen(junk)); low.erase(p, strlen(junk)); }
@@ -1303,7 +1302,7 @@ static bool lrclib(const Track& t, std::vector<LyricLine>& lines, bool& synced, 
 static bool netease(const Track& t, std::vector<LyricLine>& lines, bool& synced, std::string& src) {
     lines.clear(); synced = false; src = "NetEase";
     std::string artist = firstArtist(t.artist), base = baseTitle(t.title), la = artist;
-    std::transform(la.begin(), la.end(), la.begin(), [](unsigned char c) { return (char)tolower(c); });
+    la = lower(la);
     json r = json::parse(plat::httpGet("https://music.163.com/api/search/get?s=" + urlEnc(artist + " " + base) + "&type=1&limit=10"), nullptr, false);
     const json* best = nullptr;
     double bestGap = 1e9;
@@ -1311,7 +1310,7 @@ static bool netease(const Track& t, std::vector<LyricLine>& lines, bool& synced,
         bool same = false;
         for (auto& a : jget(s, "artists")) {
             std::string n = jstr(a, "name");
-            std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)tolower(c); });
+            n = lower(n);
             same = same || (!n.empty() && (n.find(la) != std::string::npos || la.find(n) != std::string::npos));
         }
         double d = jnum(s, "duration"), gap = t.ms > 0 && d > 0 ? std::fabs(t.ms / d - 1) : 0.5;
@@ -1889,7 +1888,7 @@ static bool deezerTrack(const json& x, Track& t) {  // un titre de l'API Deezer 
     t.album = jstr(jget(x, "album"), "title"); t.image = jstr(jget(x, "album"), "cover_medium");
     t.ms = (int)jnum(x, "duration") * 1000;
     std::string low = t.title;
-    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)tolower(c); });
+    low = lower(low);
     return !t.title.empty() && low.find("karaoke") == std::string::npos;  // sans les reprises karaoké
 }
 
@@ -1944,7 +1943,7 @@ static std::vector<Track> customRadio(const std::string& song, const std::string
     std::set<std::string> seen;  // même titre en double (autre version, autre playlist)
     auto add = [&](const Track& t) {
         std::string k = t.title + "\n" + t.artist;
-        std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return (char)tolower(c); });
+        k = lower(k);
         if (out.size() < 50 && seen.insert(k).second) out.push_back(t);
     };
     if (!seed.title.empty()) add(seed);  // le titre choisi d'abord
@@ -1989,9 +1988,7 @@ static void moreRadio(const std::string& uri) {
         List* l = findList(uri);
         if (!l) return;
         auto key = [](const Track& t) {  // même titre du même artiste (Deezer ou Spotify)
-            std::string k = baseTitle(t.title) + "\n" + firstArtist(t.artist);
-            std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return (char)tolower(c); });
-            return k;
+            return lower(baseTitle(t.title) + "\n" + firstArtist(t.artist));
         };
         std::set<std::string> have;
         for (auto& t : l->tracks) have.insert(key(t));
@@ -4759,12 +4756,12 @@ static std::string artistPic(const std::string& name) {  // g_mx tenu ; "" tant 
                 { std::lock_guard lk(g_mx); if (g_picQueue.empty()) { g_picBusy = false; return; } n = g_picQueue.front(); g_picQueue.pop_front(); }
                 json r = json::parse(plat::httpGet("https://api.deezer.com/search/artist?limit=10&q=" + urlEnc(n)), nullptr, false);
                 std::string pic, low = n;
-                std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return (char)tolower(c); });
+                low = lower(low);
                 double best = -1;
                 for (auto& a : jget(r, "data")) {  // même nom exactement, le plus suivi (« Jul » ne doit pas donner un homonyme)
                     if (!a.is_object()) continue;
                     std::string an = jstr(a, "name");
-                    std::transform(an.begin(), an.end(), an.begin(), [](unsigned char c) { return (char)tolower(c); });
+                    an = lower(an);
                     double fans = jnum(a, "nb_fan") + (an == low ? 1e12 : 0);
                     if (fans > best) { best = fans; pic = jstr(a, "picture_medium"); }
                 }
@@ -4897,12 +4894,11 @@ static void discoverArtists(const std::vector<LibArtist>& as) {  // g_mx tenu : 
     static bool started = false;
     if (started || as.empty()) return;
     started = true;
-    auto low = [](std::string x) { std::transform(x.begin(), x.end(), x.begin(), [](unsigned char c) { return (char)tolower(c); }); return x; };
     std::set<std::string> mine;
     std::vector<std::string> top;
-    for (auto& a : as) mine.insert(low(a.name));
+    for (auto& a : as) mine.insert(lower(a.name));
     for (int i = 0; i < std::min(3, (int)as.size()); i++) top.push_back(as[i].name);
-    std::thread([top, mine, low] {
+    std::thread([top, mine] {
         std::vector<Disc> out;
         std::set<std::string> seen = mine;
         for (auto& n : top) {
@@ -4911,7 +4907,7 @@ static void discoverArtists(const std::vector<LibArtist>& as) {  // g_mx tenu : 
             if (!f.is_array() || f.empty() || !f[0].is_object()) continue;
             json r = json::parse(plat::httpGet("https://api.deezer.com/artist/" + std::to_string((long long)jnum(f[0], "id")) + "/related?limit=12"), nullptr, false);
             for (auto& x : jget(r, "data"))
-                if (std::string nm = jstr(x, "name"); !nm.empty() && seen.insert(low(nm)).second) out.push_back({nm, jstr(x, "picture_medium")});
+                if (std::string nm = jstr(x, "name"); !nm.empty() && seen.insert(lower(nm)).second) out.push_back({nm, jstr(x, "picture_medium")});
         }
         std::lock_guard lk(g_mx);
         g_discover = std::move(out);
