@@ -55,6 +55,7 @@ struct Settings {
     bool accentAuto = false, autoLyrics = true;  // couleur prise sur la pochette ; paroles générées si introuvables
     int fade = 0;                                // fondu enchaîné entre les titres (secondes, 0 = aucun)
     bool discord = true;                         // statut « Écoute » sur Discord
+    bool notify = true;                          // notification au changement de titre (Windows, quand Glass n'est pas devant)
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
     int seenVersion = 0;                         // dernière version dont les nouveautés ont été montrées
@@ -214,6 +215,7 @@ static void saveSettings() {
               {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
+              {"notify", s.notify},
               {"eq", std::vector<float>(s.eq, s.eq + 10)}, {"eqOn", s.eqOn}, {"eqPreset", s.eqPreset}};
     std::ofstream((g_dir / "settings.json")) << j.dump(1);
 }
@@ -228,6 +230,7 @@ static void loadSettings() {
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
     get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
+    get("notify", s.notify);
     if (j.contains("eq") && j["eq"].is_array() && j["eq"].size() == 10)
         for (int i = 0; i < 10; i++) if (j["eq"][i].is_number()) s.eq[i] = std::clamp(j["eq"][i].get<float>(), -12.f, 12.f);
     for (int i = 0; i < 3; i++) {
@@ -385,6 +388,7 @@ static void toggleFav(const Track& t) {
     }
     saveMine();
 }
+
 // ---------- historique d'écoute (page Stats) : chaque titre écouté au moins 30 s, dans history.jsonl ----------
 struct Play { long long t; std::string uri, title, artist, image; int ms; };  // quand (secondes), quoi, combien de temps écouté
 static std::vector<Play> g_history;
@@ -1745,6 +1749,7 @@ static void downloadAll(const List& l) {
 static void startTrack(const Track& t) {
     logListen();  // le titre d'avant compte dans les stats s'il a été écouté au moins 30 s
     g_cur = t; g_has = true;
+    if (g_set.notify) plat::notify(t.title, t.artist, t.image);
     g_failed = g_spEnded = false; ++g_gen;
     g_status.clear();
     addRecent(t);
@@ -4183,6 +4188,9 @@ static void settingsView() {
     label("Close = minimize to tray");
     changed |= ImGui::Checkbox("##tray", &g_set.tray);
     ImGui::SameLine(); ImGui::TextDisabled("(music keeps playing)");
+    label("Notification on song change");
+    changed |= ImGui::Checkbox("##ntf", &g_set.notify);
+    ImGui::SameLine(); ImGui::TextDisabled("(only when Glass isn't the window in front)");
     label("Launch at Windows startup");
 #else
     label("Open at login");
@@ -4229,7 +4237,8 @@ static void settingsView() {
 
     section("Shortcuts");
     for (const char* s : {"Space: play / pause", "Ctrl + Left/Right arrows: previous / next", "Ctrl + Up/Down arrows: volume",
-                          "Ctrl + F: search", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player"})
+                          "Ctrl + F: search", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
+                          "Alt + Left/Right arrows, mouse side buttons: back / forward"})
         ImGui::TextDisabled("%s", s);
     ImGui::Dummy({0, 20 * S});
     ImGui::EndChild();

@@ -32,6 +32,8 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.UI.Notifications.h>
 #include <systemmediatransportcontrolsinterop.h>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -750,6 +752,47 @@ static void smtcUpdate(const std::string& title, const std::string& artist, cons
             smtc.PlaybackStatus(playing ? MediaPlaybackStatus::Playing : MediaPlaybackStatus::Paused);
         }
     } catch (...) { failed = true; }  // Windows sans ces fonctions (éditions N...) : on s'en passe
+}
+
+// Notification Windows « nouveau titre » : silencieuse, remplace la précédente au lieu de s'empiler.
+void plat::notify(const std::string& title, const std::string& text, const std::string& image) {
+    if (GetForegroundWindow() == g_hwnd) return;  // tu regardes déjà Glass
+    std::thread([=] {
+        try {
+            using namespace winrt::Windows::UI::Notifications;
+            using namespace winrt::Windows::Data::Xml::Dom;
+            winrt::init_apartment();
+            // Glass n'est pas installé comme une app du Store : on déclare son nom pour les notifications
+            static bool registered = [] {
+                HKEY k;
+                if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\AppUserModelId\\Glass.Player", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr)) return false;
+                RegSetValueExW(k, L"DisplayName", 0, REG_SZ, (const BYTE*)L"Glass", sizeof L"Glass");
+                RegCloseKey(k);
+                return true;
+            }();
+            if (!registered) return;
+            fs::path cover;  // les notifications n'affichent que des images sur le disque
+            if (image.rfind("http", 0) == 0) {
+                static std::atomic<int> n{0};
+                std::string bytes = plat::httpGet(image);
+                if (!bytes.empty()) { cover = g_dir / ("notify-cover" + std::to_string(n++ % 3) + ".jpg"); std::ofstream(cover, std::ios::binary) << bytes; }
+            }
+            XmlDocument doc;
+            doc.LoadXml(L"<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual><audio silent=\"true\"/></toast>");
+            auto texts = doc.GetElementsByTagName(L"text");
+            texts.Item(0).AppendChild(doc.CreateTextNode(winrt::to_hstring(title)));
+            texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(text)));
+            if (!cover.empty()) {
+                XmlElement img = doc.CreateElement(L"image");
+                img.SetAttribute(L"placement", L"appLogoOverride");
+                img.SetAttribute(L"src", cover.wstring());
+                doc.GetElementsByTagName(L"binding").Item(0).AppendChild(img);
+            }
+            ToastNotification toast(doc);
+            toast.Tag(L"track"); toast.Group(L"glass");
+            ToastNotificationManager::CreateToastNotifier(L"Glass.Player").Show(toast);
+        } catch (...) {}  // notifications coupées ou indisponibles : on s'en passe
+    }).detach();
 }
 
 void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing) {

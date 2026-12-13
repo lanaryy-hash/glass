@@ -23,6 +23,8 @@ if(WIN32)
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
   target_include_directories(Glass PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${webview2_SOURCE_DIR}/build/native/include)
   target_compile_options(Glass PRIVATE /utf-8 /Zi)
+  # C++/WinRT (encart multimédia, notifications) : en C++17 il inclut <experimental/coroutine>, refusé par Visual Studio 2026
+  set_source_files_properties(win.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
   target_link_options(Glass PRIVATE /DEBUG /OPT:REF /OPT:ICF)  # .pdb pour le rapport de plantage (crash.txt)
   target_compile_definitions(Glass PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(Glass PRIVATE nlohmann_json::nlohmann_json

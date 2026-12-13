@@ -710,6 +710,8 @@ void plat::setStartup(bool on) {
     }
 }
 
+void plat::notify(const std::string&, const std::string&, const std::string&) {}  // pas encore sur Mac (le panneau « À l'écoute » montre déjà le titre)
+
 void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string&, bool playing) {
     static std::string last;
     static bool lastPlaying = false;
