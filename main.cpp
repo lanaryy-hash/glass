@@ -3469,7 +3469,10 @@ static void sidebar() {
     // recherche globale
     ImGui::SetNextItemWidth(-1);
     if (g_focusSearch) { ImGui::SetKeyboardFocusHere(); g_focusSearch = false; }
-    if (ImGui::InputTextWithHint("##search", u8"Search  (Ctrl+F)", g_searchBuf, sizeof g_searchBuf)) { g_view = "search"; g_lyricsOpen = false; updateSearch(); }
+    bool edited = ImGui::InputTextWithHint("##search", u8"Search  (Ctrl+F)", g_searchBuf, sizeof g_searchBuf);
+    // Enter doesn't edit the text, so without this it can't reopen the search for the text already typed
+    bool enter = ImGui::IsItemDeactivated() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter));
+    if (edited || (enter && g_searchBuf[0])) { g_view = "search"; g_lyricsOpen = false; updateSearch(); }
     if (g_view == "search" && g_searchBuf[0] && g_searchSent != g_searchBuf && now() - g_searchT > 0.5) {
         g_searchSent = g_searchBuf;
         searchCatalog(g_searchSent);
