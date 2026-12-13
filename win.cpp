@@ -163,7 +163,8 @@ bool plat::engineStart(const fs::path& exe, std::function<void(const std::string
     si.hStdInput = inR; si.hStdOutput = outW; si.hStdError = outW;
     PROCESS_INFORMATION pi{};
     std::wstring cmd = L"\"" + exe.wstring() + L"\"";
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, g_dir.c_str(), &si, &pi)) {
+    // DETACHED_PROCESS : aucune console (CREATE_NO_WINDOW en crée une cachée, conhost.exe) ; le moteur ne parle que par les tubes et ne lance rien
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, DETACHED_PROCESS | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, g_dir.c_str(), &si, &pi)) {
         for (HANDLE x : {outR, outW, inR, inW}) CloseHandle(x);
         return false;
     }
@@ -460,6 +461,11 @@ void plat::webStart(int id, const std::string& html, const std::string& url, con
                     fitWeb(id);
                     w.c->put_IsVisible(TRUE);
                     w.c->get_CoreWebView2(&w.wv);
+                    ICoreWebView2_19* wv19;  // lecteur toujours caché : WebView2 libère tout ce qu'il peut (le son continue)
+                    if (SUCCEEDED(w.wv->QueryInterface(IID_PPV_ARGS(&wv19)))) {
+                        wv19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                        wv19->Release();
+                    }
                     ICoreWebView2_3* wv3;
                     if (SUCCEEDED(w.wv->QueryInterface(IID_PPV_ARGS(&wv3)))) {
                         wv3->SetVirtualHostNameToFolderMapping(L"glass.player", web.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW);

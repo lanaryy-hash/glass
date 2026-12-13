@@ -2516,9 +2516,12 @@ static void iconAt(ImDrawList* dl, ImVec2 center, const char* icon, float size, 
     dl->AddText(g_icons, size, center - ts * 0.5f, c, icon);
 }
 
+// Logo de Glass : l'icône a une marge transparente (16 px sur 256) autour de son carré noir ; on la coupe pour qu'il remplisse la case.
+static const ImVec2 kLogoUv0{0.0625f, 0.0625f}, kLogoUv1{0.9375f, 0.9375f};
 static void coverAt(ImDrawList* dl, const std::string& img, const std::string& uri, ImVec2 p, float sz, float round) {
     round = std::min(round, g_set.rounding * S * 0.7f);
-    if (ImTextureID t = tex(img, sz > 120 * S ? 300 : 96)) { dl->AddImageRounded(t, p, p + ImVec2{sz, sz}, {0, 0}, {1, 1}, IM_COL32_WHITE, round); return; }
+    bool logo = img == "icon:";
+    if (ImTextureID t = tex(img, sz > 120 * S ? 300 : 96)) { dl->AddImageRounded(t, p, p + ImVec2{sz, sz}, logo ? kLogoUv0 : ImVec2{0, 0}, logo ? kLogoUv1 : ImVec2{1, 1}, IM_COL32_WHITE, round); return; }
     bool liked = uri == "spotify:collection" || uri == "glass:favoris", local = uri == "local", recent = uri == "glass:recent", own = uri.rfind("glass:", 0) == 0;
     auto shade = [](float dh, float v) {  // teinte du thème, décalée pour distinguer les listes
         float h, s, b, r, g, bl;
@@ -3470,6 +3473,7 @@ static void titleBar(ImGuiViewport* vp, float tb) {
         ImVec2 d = g_texDim[ls + "|64"], uv0{0, 0}, uv1{1, 1};  // image pas carrée : on garde le centre
         if (d.x > d.y && d.x > 0) { uv0.x = (1 - d.y / d.x) / 2; uv1.x = 1 - uv0.x; }
         if (d.y > d.x && d.y > 0) { uv0.y = (1 - d.x / d.y) / 2; uv1.y = 1 - uv0.y; }
+        if (ls == "icon:") { uv0 = kLogoUv0; uv1 = kLogoUv1; }
         dl->AddImageRounded(logo, o + ImVec2{14 * S, cy - 10 * S}, o + ImVec2{34 * S, cy + 10 * S}, uv0, uv1, IM_COL32_WHITE, 5 * S);
     } else dl->AddCircleFilled(o + ImVec2{24 * S, cy}, 7 * S, accU());
     float th = g_bold->CalcTextSizeA(15 * S, FLT_MAX, 0, "Glass").y;  // centré quelle que soit la police (Segoe UI, Inter)
@@ -5715,7 +5719,8 @@ static bool newsWindow(const char* id, const char* heading, const std::string& s
         g_animBg = true;
     }
     dl->PopClipRect();
-    if (ImTextureID logo = tex(logoSrc(), 64)) dl->AddImageRounded(logo, p + ImVec2{24 * S, hh * 0.5f - 24 * S}, p + ImVec2{72 * S, hh * 0.5f + 24 * S}, {0, 0}, {1, 1}, IM_COL32_WHITE, 12 * S);
+    bool icon = logoSrc() == "icon:";
+    if (ImTextureID logo = tex(logoSrc(), 64)) dl->AddImageRounded(logo, p + ImVec2{24 * S, hh * 0.5f - 24 * S}, p + ImVec2{72 * S, hh * 0.5f + 24 * S}, icon ? kLogoUv0 : ImVec2{0, 0}, icon ? kLogoUv1 : ImVec2{1, 1}, IM_COL32_WHITE, 12 * S);
     dl->AddText(g_bold, 24 * S, p + ImVec2{88 * S, hh * 0.5f - 26 * S}, IM_COL32_WHITE, heading);
     dl->AddText(ImGui::GetFont(), 14 * S, p + ImVec2{88 * S, hh * 0.5f + 4 * S}, col(1, 1, 1, 0.7f), sub.c_str());
     ImGui::Dummy({sz.x, hh + 14 * S});
