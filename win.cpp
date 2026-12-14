@@ -813,8 +813,8 @@ void plat::notify(const std::string& title, const std::string& artist, const std
             XmlDocument doc;
             doc.LoadXml(L"<toast launch=\"open\"><visual><binding template=\"ToastGeneric\">"
                         L"<text hint-maxLines=\"1\"/><text hint-maxLines=\"1\"/><text placement=\"attribution\"/></binding></visual>"
-                        L"<actions><action content=\"⏮  Previous\" arguments=\"prev\"/><action content=\"⏯  Pause\" arguments=\"pause\"/>"
-                        L"<action content=\"Next  ⏭\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
+                        L"<actions><action content=\"Previous\" arguments=\"prev\"/><action content=\"Pause\" arguments=\"pause\"/>"
+                        L"<action content=\"Next\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
             auto texts = doc.GetElementsByTagName(L"text");
             texts.Item(0).AppendChild(doc.CreateTextNode(winrt::to_hstring(title)));
             texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(artist)));
