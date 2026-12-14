@@ -8,7 +8,9 @@
 #include <psapi.h>
 #include <dbghelp.h>
 #include <d3d11.h>
+#include <dxgi1_3.h>
 #include <dwmapi.h>
+#include <timeapi.h>
 #include <wininet.h>
 #include <wincodec.h>
 #include <mutex>
@@ -1026,6 +1028,8 @@ static HWND findGlassOf(const wchar_t* exe) {  // fenêtre (même cachée près 
 // ---------- fenêtre sans bordure + DirectX 11 ----------
 static ID3D11DeviceContext* g_ctx;
 static IDXGISwapChain* g_swap;
+static HANDLE g_frameWait;  // signalé quand le compositeur peut prendre une nouvelle image (latence 1)
+static const UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 // ---------- fond d'écran animé : une fenêtre glissée derrière les icônes du bureau (WorkerW), dessinée ~30 fois par seconde ----------
 static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; } g_desk;
@@ -1064,7 +1068,7 @@ void plat::setDesktopBg(bool on) {
     if (SUCCEEDED(g_dev->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&ad)) && SUCCEEDED(ad->GetParent(IID_PPV_ARGS(&f)))) {
         DXGI_SWAP_CHAIN_DESC sd{};
         sd.BufferCount = 2; sd.BufferDesc.Width = g_desk.w; sd.BufferDesc.Height = g_desk.h; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_desk.hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_desk.hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;  // modèle flip : pas de copie en plus dans le compositeur
         f->CreateSwapChain(g_dev, &sd, &g_desk.swap);
     }
     for (IUnknown* x : {(IUnknown*)f, (IUnknown*)ad, (IUnknown*)dd}) if (x) x->Release();
@@ -1093,7 +1097,7 @@ static void deskRender() {  // une liste de dessin à part, rendue dans la fenê
     g_ctx->OMSetRenderTargets(1, &g_desk.rtv, nullptr);
     g_ctx->ClearRenderTargetView(g_desk.rtv, clear);
     ImGui_ImplDX11_RenderDrawData(&dd);
-    g_desk.swap->Present(0, 0);
+    g_desk.swap->Present(1, 0);
 }
 static ID3D11RenderTargetView* g_rtv;
 static UINT g_resizeW, g_resizeH;
@@ -1210,6 +1214,7 @@ static void writeCrash(const char* what, CONTEXT* ctx) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    timeBeginPeriod(1);  // attentes à la milliseconde près (sinon ~15,6 ms) : images régulières pendant les animations
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // STA : requis par la boîte de dialogue de fichiers et WebView2
     SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* e) -> LONG {
         char what[64]; snprintf(what, sizeof what, "exception 0x%08lX", e->ExceptionRecord->ExceptionCode);
@@ -1272,12 +1277,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = g_hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    sd.OutputWindow = g_hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.Flags = kSwapFlags;  // modèle flip
     if (FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, nullptr, &g_ctx)) &&
         FAILED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &sd, &g_swap, &g_dev, nullptr, &g_ctx))) {
         MessageBoxW(nullptr, L"DirectX 11 unavailable.", L"Glass", MB_ICONERROR); return 1;
     }
     createRTV();
+    {
+        IDXGISwapChain2* sc2;  // une image d'avance au plus, et un signal pour démarrer chaque image au bon moment
+        if (SUCCEEDED(g_swap->QueryInterface(IID_PPV_ARGS(&sc2)))) { sc2->SetMaximumFrameLatency(1); g_frameWait = sc2->GetFrameLatencyWaitableObject(); sc2->Release(); }
+        IDXGIDevice* dxd;  // priorité GPU plus haute : un jeu passe moins souvent devant Glass
+        if (SUCCEEDED(g_dev->QueryInterface(IID_PPV_ARGS(&dxd)))) { dxd->SetGPUThreadPriority(7); dxd->Release(); }
+    }
     ShowWindow(g_hwnd, SW_SHOWDEFAULT); UpdateWindow(g_hwnd);
 
     ImGui::CreateContext();
@@ -1313,9 +1324,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd) || !(redraw || g_resizeW)) continue;
         if (g_resizeW) {
             g_rtv->Release();
-            g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0);
+            g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, kSwapFlags);  // mêmes options qu'à la création
             g_resizeW = g_resizeH = 0; createRTV();
         }
+        if (g_frameWait) WaitForSingleObjectEx(g_frameWait, 100, TRUE);  // image régulière : on attend que l'écran soit prêt
         ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame();
         app::frame();
         ImGui::Render();
@@ -1328,7 +1340,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     showTray(false);
     plat::setDesktopBg(false);  // l'image du bureau revient
+    timeEndPeriod(1);
     if (g_engIn) CloseHandle(g_engIn);  // le moteur s'arrête seul
+    if (g_frameWait) CloseHandle(g_frameWait);
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     g_mf->Shutdown();
     CloseHandle(g_job);

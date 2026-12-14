@@ -7256,9 +7256,10 @@ static void fullPlayer(ImGuiViewport* vp) {
     float cs = portrait ? sz.x : lyr ? sz.y : std::min(sz.y, sz.x);  // toute la largeur / toute la hauteur
     ImVec2 ca{o.x, portrait ? o.y : o.y + (sz.y - cs) * 0.5f};
     // fond ASCII : tout flotte au-dessus de la scène (pochette en carte, paroles sur un panneau sombre) au lieu de la pochette géante
-    bool floating = g_set.bg >= 10 && !portrait;
-    float colW = sz.x * 0.4f, fcs = std::min({colW * 0.72f, sz.y * 0.46f, 520 * S});
-    ImVec2 fca{o.x + (colW - fcs) * 0.5f + 24 * S, o.y + (sz.y - fcs - 300 * S) * 0.5f};
+    bool floating = g_set.bg >= 10;
+    float colW = sz.x * 0.4f, fcs = portrait ? std::min({sz.x * 0.58f, sz.y * 0.3f, 520 * S}) : std::min({colW * 0.72f, sz.y * 0.46f, 520 * S});
+    ImVec2 fca = portrait ? ImVec2{o.x + (sz.x - fcs) * 0.5f, o.y + 80 * S}  // écran vertical : carte centrée en haut
+                          : ImVec2{o.x + (colW - fcs) * 0.5f + 24 * S, o.y + (sz.y - fcs - 300 * S) * 0.5f};
 
     if (floating) {
         float k = animTo(ImGui::GetID("##fcov"), isPlaying() || !t ? 1.f : 0.92f, 4);  // la carte « respire » : un peu plus petite en pause
@@ -7292,7 +7293,7 @@ static void fullPlayer(ImGuiViewport* vp) {
     // titre, artiste, favori, progression, commandes, volume : en bas à gauche, sur la pochette
     float cw = portrait ? std::min(sz.x - 96 * S, 620 * S) : std::min(cs * 0.72f, 560 * S), x0 = portrait ? o.x + (sz.x - cw) / 2 : o.x + 48 * S, cx = x0 + cw / 2;
     float ty = o.y + sz.y - 290 * S;
-    if (floating) { cw = fcs; x0 = fca.x; cx = x0 + cw / 2; ty = fca.y + fcs + 34 * S; }  // sous la carte, même largeur
+    if (floating && !portrait) { cw = fcs; x0 = fca.x; cx = x0 + cw / 2; ty = fca.y + fcs + 34 * S; }  // sous la carte, même largeur
     textAt(dl, {x0, ty}, cw - 48 * S, col(1, 1, 1), t ? t->title : "Glass", g_bold, 30);
     textAt(dl, {x0, ty + 40 * S}, cw - 48 * S, col(1, 1, 1, 0.7f), t ? t->artist : "Nothing playing", nullptr, 19);
     ImGui::SetCursorScreenPos({x0 + cw - 40 * S, ty + 8 * S});
@@ -7337,7 +7338,8 @@ static void fullPlayer(ImGuiViewport* vp) {
         float lx = portrait ? x0 : o.x + std::max(cs * 0.88f, sz.x * 0.52f);  // là où la pochette s'est presque effacée
         float ly = portrait ? o.y + cs * 0.72f : o.y + 60 * S, lw = portrait ? cw : o.x + sz.x - 60 * S - lx, lh = portrait ? ty - 40 * S - ly : sz.y - 120 * S;
         if (floating) {  // panneau sombre arrondi sous les paroles : lisibles sur n'importe quelle scène
-            lx = o.x + colW + 70 * S; ly = o.y + 70 * S; lw = sz.x - colW - 150 * S; lh = sz.y - 140 * S;
+            if (portrait) { lx = x0; ly = fca.y + fcs + 60 * S; lw = cw; lh = ty - 50 * S - ly; }  // entre la carte et les commandes
+            else { lx = o.x + colW + 70 * S; ly = o.y + 70 * S; lw = sz.x - colW - 150 * S; lh = sz.y - 140 * S; }
             ImVec2 pa{lx - 36 * S, ly - 26 * S}, pb{lx + lw + 36 * S, ly + lh + 26 * S};
             dl->AddRectFilled(pa, pb, col(0, 0, 0, 0.5f), 30 * S);
             dl->AddRect(pa, pb, col(1, 1, 1, 0.07f), 30 * S, 0, 1 * S);
