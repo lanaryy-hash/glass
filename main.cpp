@@ -3314,8 +3314,8 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
     ImVec4 ac = acc();
     ImGui::ColorConvertRGBtoHSV(ac.x, ac.y, ac.z, h0, s0, v0);
     float sa = std::min(s0, 0.8f);  // tout suit l'accent : sa teinte et sa saturation (accent gris -> fond gris)
-    static const float effHue[] = {0.11f, 0.6f, 0.36f, 0.85f, 0.05f, 0.58f, 0.75f, 0.42f, 0.08f, 0.98f, 0.85f, 0.9f, 0.08f, 0.5f};  // « couleurs de l'effet » : la couleur naturelle de chaque style
-    if (g_set.asciiColor == 1) { h0 = effHue[kind % 14]; sa = 0.75f; }
+    static const float effHue[] = {0.11f, 0.6f, 0.36f, 0.85f, 0.05f, 0.58f, 0.75f, 0.42f, 0.08f, 0.98f, 0.85f, 0.9f, 0.08f, 0.5f, 0.72f, 0.07f, 0.55f, 0.52f, 0.62f, 0.8f};  // « couleurs de l'effet » : la couleur naturelle de chaque style
+    if (g_set.asciiColor == 1) { h0 = effHue[kind % 20]; sa = 0.75f; }
     else if (g_set.asciiColor == 2) sa = 0;
     else if (g_set.asciiColor == 3) { ImGui::ColorConvertRGBtoHSV(g_set.asciiCustom[0], g_set.asciiCustom[1], g_set.asciiCustom[2], h0, s0, v0); sa = std::min(s0, 0.8f); }
     dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
@@ -3336,6 +3336,21 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
         char u[3] = {(char)(0xE0 | (cp >> 12)), (char)(0x80 | ((cp >> 6) & 63)), (char)(0x80 | (cp & 63))};
         dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), u, u + 3);
     };
+    auto meteors = [&](int n) {  // étoiles filantes : une traînée qui traverse le ciel de temps en temps
+        for (int k = 0; k < n; k++) {
+            float cyc = t * 0.22f + k * 0.37f, ph = cyc - floorf(cyc);
+            if (ph > 0.18f) continue;
+            int seed = (int)floorf(cyc) * 7 + k;
+            float u = ph / 0.18f, x0 = cols * (0.2f + 0.7f * hash2(seed, 1)), y0 = rows * 0.3f * hash2(seed, 2), len = cols * 0.35f;
+            for (int j = 0; j < 8; j++) {
+                float q = u - j * 0.025f;
+                if (q < 0) break;
+                int x = (int)(x0 - q * len), y = (int)(y0 + q * len * 0.35f);
+                ImVec4 c = hsv(h0, sa * 0.2f, 1); c.w = (1 - j / 8.f) * (1 - u * 0.5f);
+                put(x, y, j == 0 ? '*' : j < 3 ? '-' : '.', c);
+            }
+        }
+    };
     auto star = [&](int x, int y, float p) {  // étoile qui scintille (p : rareté)
         if (hash2(x * 7 + 3, y * 13 + 1) <= p) return false;
         float tw = 0.5f + 0.5f * sinf(t * 2.3f + hash2(x, y) * 40);
@@ -3345,12 +3360,12 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
     };
     if (kind == 0) {  // Saturne : planète éclairée de côté, anneaux inclinés (derrière / devant), petite galaxie spirale au loin, étoiles
         float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.2f;
-        ImVec2 pc{W * 0.6f, H * 0.5f}, gc{W * 0.18f, H * 0.24f};
-        float tilt = -0.38f, ct = cosf(tilt), st = sinf(tilt), flat = 0.26f, G = std::min(W, H) * 0.17f;
+        ImVec2 pc{W * (0.6f + 0.015f * sinf(t * 0.21f)), H * (0.5f + 0.025f * sinf(t * 0.33f))}, gc{W * 0.18f, H * 0.24f};
+        float tilt = -0.38f + 0.05f * sinf(t * 0.17f), ct = cosf(tilt), st = sinf(tilt), flat = 0.26f, G = std::min(W, H) * 0.17f;
         const float lx = -0.56f, ly = -0.46f, lz = 0.69f;  // lumière : en haut à gauche, devant
         auto ringAt = [&](float rr, float ang) {  // densité des anneaux (C pâle, B brillant, division de Cassini, A, bord)
             float v = rr < 1.28f ? 0 : rr < 1.5f ? 0.35f : rr < 1.74f ? 1.f : rr < 1.82f ? 0.05f : rr < 2.14f ? 0.7f : rr < 2.24f ? 0.25f : 0;
-            return v * (0.75f + 0.25f * hash2((int)(rr * 70), 3)) * (0.85f + 0.15f * sinf(ang * 9 + t * 0.4f + rr * 20));  // grain qui tourne
+            return v * (0.75f + 0.25f * hash2((int)(rr * 70), 3)) * (0.85f + 0.15f * sinf(ang * 9 + t * 1.6f + rr * 20));  // grain qui tourne
         };
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
             float dx = (x + 0.5f) * cw - pc.x, dy = (y + 0.5f) * chh - pc.y;
@@ -3368,7 +3383,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             if (inPlanet) {  // sphère éclairée, bandes de nuages qui dérivent, ombre des anneaux
                 float nx = dx / R, ny = dy / R, nz = sqrtf(1 - d2);
                 float lum = std::max(0.f, nx * lx + ny * ly + nz * lz);
-                float lat = ry / R, band = 0.78f + 0.22f * sinf(lat * 15 + 1.7f * fbm(rx / R * 1.5f + t * 0.03f, lat * 3));
+                float lat = ry / R, band = 0.78f + 0.22f * sinf(lat * 15 + 1.7f * fbm(rx / R * 1.5f + t * 0.15f, lat * 3));
                 float v = std::min(1.f, lum * band * 1.15f);
                 if (fabsf(ry / R - 0.06f) < 0.07f && lum > 0) v *= 0.45f;  // ombre fine des anneaux sur la planète
                 if (v < 0.04f) continue;  // face cachée : noire, elle masque les étoiles
@@ -3399,13 +3414,33 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             float n = fbm(x * 0.04f + t * 0.02f, y * 0.07f - t * 0.015f), d = std::clamp((n - 0.5f) * 2.2f, 0.f, 1.f);  // poussière d'étoiles, discrète
             if (d > 0) { ImVec4 c = hsv(h0, sa * 0.8f, 0.3f + 0.4f * d); c.w = 0.12f + 0.3f * d; put(x, y, ramp[1 + (int)(d * 3)], c); }
         }
+        {   // lune en orbite dans le plan des anneaux, cachée quand elle passe derrière la planète
+            float om = t * 0.35f, mr = R * 0.16f;
+            float ox = cosf(om) * R * 2.7f, oy = sinf(om) * R * 2.7f * flat;
+            float mx = pc.x + ox * ct - oy * st, my = pc.y + ox * st + oy * ct;
+            bool behind = sinf(om) < 0 && (mx - pc.x) * (mx - pc.x) + (my - pc.y) * (my - pc.y) < R * R;
+            if (!behind)
+                for (int y = (int)((my - mr) / chh); y <= (int)((my + mr) / chh); y++) for (int x = (int)((mx - mr) / cw); x <= (int)((mx + mr) / cw); x++) {
+                    float dx = (x + 0.5f) * cw - mx, dy = (y + 0.5f) * chh - my;
+                    if (dx * dx + dy * dy > mr * mr) continue;
+                    float v = std::clamp(0.6f - (dx * lx + dy * ly) / mr * 0.5f, 0.2f, 1.f);
+                    ImVec4 c = hsv(h0, sa * 0.2f, v); put(x, y, v > 0.7f ? '@' : '%', c);
+                }
+        }
+        meteors(2);
     } else if (kind == 1) {  // champ d'étoiles qui viennent vers toi
         float cx = cols / 2.f, cy = rows / 2.f;
         for (int i = 0; i < 420; i++) {
-            float sx = hash2(i, 1) * 2 - 1, sy = hash2(i, 2) * 2 - 1, z = fmodf(hash2(i, 3) - t * 0.06f * (0.6f + hash2(i, 4)) + 10, 1.f);
+            float trav = t * 0.07f + 0.25f * sinf(t * 0.3f);  // la vitesse accélère et ralentit
+            float sx = hash2(i, 1) * 2 - 1, sy = hash2(i, 2) * 2 - 1, z = fmodf(hash2(i, 3) - trav * (0.6f + hash2(i, 4)) + 10, 1.f);
             z = std::max(z, 0.02f);
             int x = (int)(cx + sx / z * cols * 0.18f), y = (int)(cy + sy / z * rows * 0.18f);
             if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+            if (z < 0.35f) {  // traînée des étoiles proches
+                float z2 = z + 0.05f;
+                ImVec4 tc = hsv(h0, sa * 0.5f, 1); tc.w = 0.3f * (1 - z);
+                put((int)(cx + sx / z2 * cols * 0.18f), (int)(cy + sy / z2 * rows * 0.18f), '.', tc);
+            }
             float k = 1 - z;
             ImVec4 c = hsv(h0, sa * (i % 3 == 0 ? 0.8f : 0.3f), 1);
             c.w = 0.15f + 0.85f * k * k;
@@ -3471,6 +3506,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             ImVec4 c = hsv(h0, sa * (1 - refl * 0.7f), 0.3f + 0.7f * v); c.w = 0.25f + 0.65f * v;
             put(x, y, w > 0.6f ? '~' : w > 0 ? '-' : w > -0.5f ? '_' : '.', c);
         }
+        meteors(2);
     } else if (kind == 6) {  // tunnel sans fin : damier qui file vers toi
         float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H);
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
@@ -3552,7 +3588,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             }
             float dx = px - sc.x, dy = py - sc.y;
             if (dx * dx + dy * dy < sr * sr) { ImVec4 c = hsv(h0, std::max(sa, 0.2f), 1); c.w = 0.85f; put(x, y, '@', c); continue; }
-            if (fabsf(py - H * (0.2f + 0.05f * sinf(px * 0.01f + t * 0.1f))) < chh * 0.6f && fbm(px * 0.01f + t * 0.05f, 3) > 0.5f) { ImVec4 c = hsv(h0, sa * 0.2f, 0.8f); c.w = 0.35f; put(x, y, '~', c); continue; }  // nuage fin
+            if (fabsf(py - H * (0.2f + 0.05f * sinf(px * 0.01f + t * 0.1f))) < chh * 0.6f && fbm(px * 0.01f + t * 0.3f, 3) > 0.5f) { ImVec4 c = hsv(h0, sa * 0.2f, 0.8f); c.w = 0.35f; put(x, y, '~', c); continue; }  // nuage fin
             star(x, y, 0.994f);
         }
         for (int i = 0; i < 70; i++) {  // pétales de sakura
@@ -3561,6 +3597,12 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             ImVec4 c = hsv(h0 + 0.02f, sa * 0.45f, 1); c.w = 0.55f + 0.4f * hash2(i, 44);
             put((int)(px / cw), (int)(py / chh), i % 3 ? '*' : 'o', c);
         }
+        for (int i = 0; i < 5; i++) {  // oiseaux qui traversent en battant des ailes
+            float px = fmodf(hash2(i, 61) * W + t * (25 + 15 * hash2(i, 62)), W * 1.3f) - W * 0.15f, py = H * (0.12f + 0.12f * hash2(i, 63)) + sinf(t + i) * 6 * S;
+            ImVec4 c = hsv(h0, sa * 0.3f, 0.25f); c.w = 0.8f;
+            put((int)(px / cw), (int)(py / chh), fmodf(t * 3 + i, 1.f) < 0.5f ? 'v' : '-', c);
+        }
+        meteors(1);
     } else if (kind == 10) {  // Neo Tokyo : deux rangées d'immeubles, fenêtres qui s'allument, enseignes en katakana, pluie, voitures volantes
         float W = b.x - a.x, H = b.y - a.y;
         for (int layer = 0; layer < 2; layer++) {
@@ -3631,18 +3673,27 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             float an = atan2f(ry / tilt, rx);
             auto disk = [&](float q, float ang) {
                 if (q < 0.15f || q > 0.55f) return 0.f;
-                float sw = fbm(q * 9 - t * 0.2f, ang * 2.5f + t * 1.2f / (q + 0.1f));
+                float sw = fbm(q * 9 - t * 0.5f, ang * 2.5f + t * 3.f / (q + 0.1f));
                 return std::clamp((sw - 0.25f) * 2.2f, 0.f, 1.f) * (1 - (q - 0.15f) / 0.4f) * (1.f - 0.45f * cosf(ang));  // côté qui vient vers nous plus clair
             };
             float v = 0;
             if (ry > 0 || r > 0.2f) v = disk(rr, an);  // disque (devant, et derrière hors de l'ombre)
             if (ry < 0 && r < 0.3f) v = std::max(v, disk(0.15f + (r - 0.11f) * 2, atan2f(dy, dx)) * 0.9f);  // l'arrière du disque, courbé au-dessus
-            float ring = expf(-powf((r - 0.125f) / 0.008f, 2));  // anneau de photons
+            float ring = expf(-powf((r - 0.125f) / 0.008f, 2)) * (0.75f + 0.35f * sinf(t * 2.2f));  // anneau de photons, qui pulse
             v = std::min(1.f, v + ring);
             if (v < 0.06f) { star(x, y, 0.993f); continue; }
             ImVec4 c = hsv(h0, sa * (1 - 0.6f * v), 0.35f + 0.65f * v); c.w = 0.25f + 0.75f * v;
             put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
         }
+        for (int i = 0; i < 70; i++) {  // matière aspirée en spirale
+            float life = fmodf(t * 0.12f * (0.6f + hash2(i, 71)) + hash2(i, 72), 1.f), q = 0.6f * (1 - life) + 0.12f;
+            float ang = hash2(i, 73) * 6.283f + t * 0.8f + 0.25f / q;
+            float rx = cosf(ang) * q, ry = sinf(ang) * q * 0.18f;
+            float dx = rx * 0.98f - ry * 0.2f, dy = rx * 0.2f + ry * 0.98f;
+            ImVec4 c = hsv(h0, sa * 0.4f, 1); c.w = 0.3f + 0.6f * life;
+            put((int)((W * 0.5f + dx * M) / cw), (int)((H * 0.5f + dy * M) / chh), life > 0.7f ? '*' : '.', c);
+        }
+        meteors(1);
     } else if (kind == 13) {  // ADN : double hélice qui tourne, barreaux entre les brins, particules
         float W = b.x - a.x, H = b.y - a.y;
         for (int h = 0; h < 2; h++) {
@@ -3661,6 +3712,129 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             ImVec4 c = hsv(h0, sa * 0.4f, 0.9f); c.w = 0.2f + 0.3f * hash2(i, 55);
             put((int)(px / cw), (int)(py / chh), '.', c);
         }
+    } else if (kind == 14) {  // galaxie : grande spirale inclinée qui tourne, bulbe brillant, poussière
+        float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H) * 0.48f;
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float gx = ((x + 0.5f) * cw - W * 0.5f) / M, gy = ((y + 0.5f) * chh - H * 0.5f) / (M * 0.62f);
+            float r = sqrtf(gx * gx + gy * gy), an = atan2f(gy, gx) + t * 0.12f;
+            float arm = powf(0.5f + 0.5f * cosf(2 * (an - logf(r + 0.03f) * 2.6f)), 2.5f) * expf(-r * 1.7f) * 1.9f;
+            float v = std::min(1.f, arm * (0.7f + 0.5f * fbm(gx * 4 + t * 0.05f, gy * 4)) + expf(-r * r * 35) * 1.3f);
+            if (v < 0.08f) { if (!star(x, y, 0.993f)) {} continue; }
+            ImVec4 c = hsv(h0 + (r - 0.5f) * 0.05f, sa * (1.1f - 0.7f * v), 0.35f + 0.65f * v); c.w = 0.2f + 0.75f * v;
+            put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
+        }
+        meteors(2);
+    } else if (kind == 15) {  // lanternes : lanternes en papier qui montent dans la nuit, au-dessus d'un lac et de collines
+        float W = b.x - a.x, H = b.y - a.y;
+        int hill = (int)(rows * 0.8f);
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float hy = rows * (0.74f + 0.06f * sinf(x * 0.05f) + 0.03f * sinf(x * 0.13f + 1));
+            if (y >= hy && y < hill + 2) { ImVec4 c = hsv(h0, sa * 0.5f, 0.15f); put(x, y, '^', c); continue; }
+            if (y >= hill + 2) { if (sinf(x * 0.4f + t * 1.5f + y) > 0.6f) { ImVec4 c = hsv(h0, sa * 0.6f, 0.4f); c.w = 0.4f; put(x, y, '~', c); } continue; }
+            star(x, y, 0.995f);
+        }
+        for (int i = 0; i < 34; i++) {
+            float depth = hash2(i, 81), sp = 0.4f + depth;
+            float px = hash2(i, 82) * W + sinf(t * 0.6f + i) * 10 * S, py = H * 0.85f - fmodf(t * 14 * sp * S + hash2(i, 83) * H * 1.2f, H * 1.1f);
+            int x = (int)(px / cw), y = (int)(py / chh);
+            float fl = 0.8f + 0.2f * sinf(t * 7 + i * 3);  // la flamme vacille
+            ImVec4 body = hsv(h0, std::max(sa, 0.4f), fl), glowc = hsv(h0, sa, 0.8f); glowc.w = 0.25f;
+            if (depth > 0.6f) {  // proche : vraie lanterne
+                put(x, y - 1, '_', body); put(x - 1, y, '[', body); put(x, y, '#', hsv(h0, sa * 0.4f, fl)); put(x + 1, y, ']', body);
+                put(x - 1, y + 1, '[', body); put(x, y + 1, '#', hsv(h0, sa * 0.6f, fl * 0.9f)); put(x + 1, y + 1, ']', body); put(x, y + 2, '\'', glowc);
+                put(x - 2, y, '.', glowc); put(x + 2, y + 1, '.', glowc);
+            } else { body.w = 0.5f + depth; put(x, y, depth > 0.3f ? 'o' : '*', body); }
+        }
+    } else if (kind == 16) {  // hyperespace : traits de lumière qui jaillissent du centre
+        float W = b.x - a.x, H = b.y - a.y, M = std::max(W, H) * 0.7f;
+        for (int i = 0; i < 260; i++) {
+            float an = hash2(i, 91) * 6.283f, sp = 0.5f + hash2(i, 92);
+            float z = fmodf(hash2(i, 93) + t * 0.35f * sp, 1.f);  // 0 au centre, 1 au bord
+            float r0 = z * z * M, r1 = std::min(1.f, z + 0.12f * sp) * std::min(1.f, z + 0.12f * sp) * M;
+            char ch = fabsf(cosf(an)) > 0.92f ? '-' : fabsf(sinf(an)) > 0.92f ? '|' : (cosf(an) * sinf(an) > 0 ? '\\' : '/');
+            for (float r = r0; r <= r1; r += std::min(cw, chh)) {
+                ImVec4 c = hsv(h0 + (i % 4 == 0 ? 0.5f : 0), sa * (i % 3 ? 0.4f : 0.9f), 1); c.w = 0.15f + 0.8f * z * (r / std::max(r1, 1.f));
+                put((int)((W * 0.5f + cosf(an) * r) / cw), (int)((H * 0.5f + sinf(an) * r) / chh), ch, c);
+            }
+        }
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {  // lueur au centre
+            float dx = ((x + 0.5f) * cw - W * 0.5f) / (M * 0.12f), dy = ((y + 0.5f) * chh - H * 0.5f) / (M * 0.12f), v = expf(-(dx * dx + dy * dy)) * (0.8f + 0.2f * sinf(t * 4));
+            if (v > 0.1f) { ImVec4 c = hsv(h0, sa * 0.3f, 1); c.w = v; put(x, y, v > 0.6f ? '@' : v > 0.3f ? '*' : '.', c); }
+        }
+    } else if (kind == 17) {  // globe : planète en fil de fer qui tourne, continents, satellite en orbite
+        float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.32f;
+        ImVec2 gc{W * 0.5f, H * 0.5f};
+        float rot = t * 0.4f, tl = 0.35f;
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float nx = ((x + 0.5f) * cw - gc.x) / R, ny = ((y + 0.5f) * chh - gc.y) / R, d2 = nx * nx + ny * ny;
+            if (d2 > 1) {
+                if (d2 < 1.12f) { ImVec4 c = hsv(h0, sa, 0.9f); c.w = 0.4f * (1.12f - d2) / 0.12f; put(x, y, '.', c); continue; }  // atmosphère
+                star(x, y, 0.994f); continue;
+            }
+            float nz = sqrtf(1 - d2);
+            float y2 = ny * cosf(tl) - nz * sinf(tl), z2 = ny * sinf(tl) + nz * cosf(tl);  // axe penché
+            float lon = atan2f(nx, z2) + rot, lat = asinf(std::clamp(y2, -1.f, 1.f));
+            float lu = lon / 6.283f * 16, la = lat / 1.5708f * 5;
+            bool grid = fabsf(lu - roundf(lu)) < 0.07f || fabsf(la - roundf(la)) < 0.08f;
+            float land = fbm(cosf(lon) * 1.5f + 5, sinf(lon) * 1.5f + lat * 1.8f);
+            float lum = 0.35f + 0.65f * std::max(0.f, nx * -0.5f + ny * -0.4f + nz * 0.75f);
+            if (land > 0.55f) { ImVec4 c = hsv(h0, sa * 0.8f, lum); put(x, y, land > 0.65f ? '#' : '%', c); }
+            else if (grid) { ImVec4 c = hsv(h0, sa * 0.5f, lum); c.w = 0.75f; put(x, y, fabsf(la - roundf(la)) < 0.08f ? '-' : '|', c); }
+            else if (hash2(x, y) > 0.7f) { ImVec4 c = hsv(h0, sa, lum * 0.5f); c.w = 0.35f; put(x, y, '.', c); }
+        }
+        for (int k = 0; k < 2; k++) {  // deux satellites
+            float om = t * (0.7f + k * 0.4f) + k * 2, rr = R * (1.35f + k * 0.2f), inc = k ? 0.5f : -0.25f;
+            float sx = cosf(om) * rr, sy = sinf(om) * rr * 0.3f + cosf(om) * rr * inc * 0.3f;
+            if (sinf(om) < 0 && sx * sx + sy * sy < R * R) continue;  // derrière le globe
+            ImVec4 c = hsv(h0 + 0.5f, std::max(sa, 0.4f), 1);
+            put((int)((gc.x + sx) / cw), (int)((gc.y + sy) / chh), '+', c);
+        }
+    } else if (kind == 18) {  // orage : nuages lourds, éclairs qui illuminent tout, pluie battante
+        float W = b.x - a.x, H = b.y - a.y;
+        float cyc = t / 2.6f, ph = cyc - floorf(cyc);
+        int seed = (int)floorf(cyc);
+        bool bolt = hash2(seed, 5) > 0.3f && ph < 0.12f;
+        float flash = bolt ? (ph < 0.04f || (ph > 0.07f && ph < 0.1f) ? 1.f : 0.4f) : 0;
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float yy = (float)y / rows, n = fbm(x * 0.05f + t * 0.15f, y * 0.12f + t * 0.05f);
+            float cl = std::clamp((n - 0.3f) * 2.5f, 0.f, 1.f) * std::clamp((0.42f - yy) * 4, 0.f, 1.f);
+            if (cl > 0.05f) { ImVec4 c = hsv(h0, sa * 0.4f, 0.2f + 0.3f * cl + 0.5f * flash); c.w = 0.4f + 0.5f * cl; put(x, y, ramp[1 + (int)(cl * (nr - 1))], c); continue; }
+            if (y >= rows - 1) { ImVec4 c = hsv(h0, sa * 0.5f, 0.3f + 0.6f * flash); put(x, y, '_', c); }
+        }
+        if (bolt) {  // l'éclair : une marche au hasard vers le bas, avec une branche
+            float bx = cols * (0.2f + 0.6f * hash2(seed, 6));
+            for (int y = (int)(rows * 0.3f); y < rows - 1; y++) {
+                float step = (hash2(seed * 31 + y, 7) - 0.5f) * 2.4f;
+                bx += step;
+                ImVec4 c = hsv(h0, sa * 0.15f, 1);
+                put((int)bx, y, step > 0.5f ? '\\' : step < -0.5f ? '/' : '|', c);
+                if (y == (int)(rows * 0.55f)) for (int k = 1; k < 8; k++) put((int)bx + k, y + k, '\\', ImVec4{c.x, c.y, c.z, 0.7f});
+            }
+        }
+        for (int i = 0; i < 300; i++) {  // pluie battante, en biais
+            float px = fmodf(hash2(i, 101) * W * 1.2f + t * 120, W * 1.2f) - W * 0.1f, py = fmodf(hash2(i, 102) * H + t * 520 * (0.7f + 0.5f * hash2(i, 103)), H);
+            ImVec4 c = hsv(h0, sa * 0.3f, 0.6f + 0.4f * flash); c.w = 0.25f + 0.25f * flash;
+            put((int)(px / cw), (int)(py / chh), '/', c);
+        }
+    } else if (kind == 19) {  // égaliseur : barres qui dansent (plus fort quand la musique joue), reflet en dessous
+        int nb = std::max(8, cols / 2), base = (int)(rows * 0.68f);
+        float energy = isPlaying() ? 1.f : 0.35f;
+        for (int i = 0; i < nb; i++) {
+            float u = (float)i / nb;
+            float beat = powf(std::max(0.f, sinf(t * 7.8f)), 8) * (1 - u) * 0.5f;  // le « boum » des basses à gauche
+            float hgt = std::clamp((0.15f + 0.7f * fbm(i * 0.18f, t * 1.8f) + beat) * energy * (1.1f - 0.35f * u), 0.04f, 1.f);
+            int top = base - (int)(hgt * base * 0.9f);
+            for (int y = top; y < base; y++) {
+                float k = (float)(base - y) / (base * 0.9f);
+                ImVec4 c = hsv(h0 + k * 0.08f, sa * (1 - 0.3f * k), 0.5f + 0.5f * k);
+                put(i * 2, y, y == top ? '=' : '#', c);
+            }
+            for (int y = base + 1; y < base + 1 + (base - top) / 2 && y < rows; y++) {  // reflet
+                ImVec4 c = hsv(h0, sa, 0.5f); c.w = 0.25f * (1 - (float)(y - base) / ((base - top) / 2 + 1));
+                put(i * 2, y, ':', c);
+            }
+        }
+        for (int x = 0; x < cols; x++) { ImVec4 c = hsv(h0, sa * 0.5f, 0.6f); c.w = 0.5f; put(x, base, '-', c); }
     }
     dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.15f), col(0, 0, 0, 0.15f), col(0, 0, 0, 0.35f), col(0, 0, 0, 0.35f));  // texte de l'interface lisible
 }
@@ -4816,7 +4990,7 @@ static bool themeFrom(json& j, MyTheme& m) {  // false : pas un thème Glass
     }
     get("bg", m.t.bg); get("glass", m.t.glass); get("dim", m.t.dim); get("tintAmt", m.t.tintAmt); get("rounding", m.t.rounding);
     get("neon", m.t.neon); get("accentAuto", m.t.accentAuto); get("particles", m.t.particles);
-    m.t.bg = std::clamp(m.t.bg, 0, 23); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 23 : ASCII
+    m.t.bg = std::clamp(m.t.bg, 0, 29); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 29 : ASCII
     m.t.glass = std::clamp(m.t.glass, 0.f, 0.35f); m.t.dim = std::clamp(m.t.dim, 0.f, 0.9f); m.t.rounding = std::clamp(m.t.rounding, 0.f, 30.f);
     return true;
 }
@@ -4976,9 +5150,11 @@ static void settingsView() {
     if (g_set.bg >= 10) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
         static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"},
                                          {"Fire", "Rising flames"}, {"Ocean", "Moonlit waves"}, {"Tunnel", "Endless tunnel"}, {"Aurora", "Northern lights"}, {"Donut", "The spinning torus"},
-                                         {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"}};
+                                         {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"},
+                                         {"Galaxy", "Spiral of a billion stars"}, {"Lanterns", "Paper lanterns rising"}, {"Hyperspace", "Jump to light speed"}, {"Globe", "Spinning wireframe planet"},
+                                         {"Storm", "Lightning and heavy rain"}, {"Equalizer", "Bars dancing to the beat"}};
         static const struct { const char* title; std::vector<int> ids; } groups[] = {
-            {"Space", {0, 1, 12}}, {"Japanese", {9, 10}}, {"Futuristic", {11, 6, 2}}, {"Nature", {4, 5, 7}}, {"Special", {13, 8, 3}}};
+            {"Space", {0, 14, 12, 1}}, {"Japanese", {9, 10, 15}}, {"Futuristic", {11, 16, 17, 6, 2}}, {"Nature", {18, 4, 5, 7}}, {"Special", {19, 13, 8, 3}}};
         float tw = 150 * S, th = 90 * S, gap = 12 * S;
         for (auto& g : groups) {
             ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", g.title); ImGui::SameLine(lw);
@@ -4994,7 +5170,7 @@ static void settingsView() {
                 bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->PushClipRect(p, p + ImVec2{tw, th}, true);
-                asciiBg(dl, p, p + ImVec2{tw, th}, i, 7);
+                asciiBg(dl, p, p + ImVec2{tw, th}, i, 5);
                 dl->PopClipRect();
                 dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
                 if (on) {  // coche
@@ -5003,8 +5179,10 @@ static void settingsView() {
                     ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
                     dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
                 }
+                dl->PushClipRect(p, p + ImVec2{tw, th + 40 * S}, true);  // texte coupé au bord de la carte
                 dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
                 dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
+                dl->PopClipRect();
                 ImGui::EndGroup();
                 ImGui::PopID();
             }

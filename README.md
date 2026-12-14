@@ -38,7 +38,7 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
 - **Mini player** (Ctrl+M) — blurred cover background, karaoke lyrics, mouse wheel for volume.
 - **Themes** — 18 built-in themes (including Evangelion and Code Geass with real wallpapers), animated backgrounds and particles, neon glow, accent color from the cover. Save your own themes and share them as `.glasstheme` files.
-- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 14 animated styles by theme — Space (Saturn, Starfield, Black hole), Japanese (Fuji, Neo Tokyo), Futuristic (Synthwave, Tunnel, Rain), Nature (Fire, Ocean, Aurora), Special (DNA, the spinning Donut, Plasma). Pick the characters (ASCII, Katakana, Binary, Blocks), the color, size, speed and intensity. Shown behind the lyrics in full screen.
+- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 20 animated styles by theme — Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (Equalizer, DNA, the spinning Donut, Plasma). Pick the characters (ASCII, Katakana, Binary, Blocks), the color, size, speed and intensity. Shown behind the lyrics in full screen.
 - **Covers** — right-click a song or playlist > *Change cover*, with a search on [COV](https://covers.musichoarders.xyz).
 - **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
 - **Discord** — "Listening to" status on your profile.
