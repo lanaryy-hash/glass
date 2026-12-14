@@ -3314,20 +3314,61 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
         char s2[2] = {c, 0};
         dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + 1);
     };
-    if (kind == 0) {  // nébuleuse : nuages de bruit qui dérivent, deux couleurs mêlées, étoiles qui scintillent
+    if (kind == 0) {  // Saturne : planète éclairée de côté, anneaux inclinés (derrière / devant), petite galaxie spirale au loin, étoiles
+        float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.2f;
+        ImVec2 pc{W * 0.6f, H * 0.5f}, gc{W * 0.18f, H * 0.24f};
+        float tilt = -0.38f, ct = cosf(tilt), st = sinf(tilt), flat = 0.26f, G = std::min(W, H) * 0.17f;
+        const float lx = -0.56f, ly = -0.46f, lz = 0.69f;  // lumière : en haut à gauche, devant
+        auto ringAt = [&](float rr, float ang) {  // densité des anneaux (C pâle, B brillant, division de Cassini, A, bord)
+            float v = rr < 1.28f ? 0 : rr < 1.5f ? 0.35f : rr < 1.74f ? 1.f : rr < 1.82f ? 0.05f : rr < 2.14f ? 0.7f : rr < 2.24f ? 0.25f : 0;
+            return v * (0.75f + 0.25f * hash2((int)(rr * 70), 3)) * (0.85f + 0.15f * sinf(ang * 9 + t * 0.4f + rr * 20));  // grain qui tourne
+        };
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
-            float n = fbm(x * 0.045f + t * 0.025f, y * 0.075f - t * 0.018f), m = fbm(x * 0.03f - t * 0.015f + 17, y * 0.05f + 9);
-            float d = std::clamp((n - 0.38f) * 2.6f, 0.f, 1.f);
-            if (hash2(x * 7 + 3, y * 13 + 1) > 0.994f) {  // étoile
-                float tw = 0.5f + 0.5f * sinf(t * 2.5f + hash2(x, y) * 40);
-                ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.35f + 0.5f * tw;
-                put(x, y, tw > 0.7f ? '*' : '+', c);
+            float dx = (x + 0.5f) * cw - pc.x, dy = (y + 0.5f) * chh - pc.y;
+            float rx = dx * ct + dy * st, ry = -dx * st + dy * ct;  // repère des anneaux
+            float rr = sqrtf(rx * rx + (ry / flat) * (ry / flat)) / R, d2 = (dx * dx + dy * dy) / (R * R);
+            bool inPlanet = d2 < 1;
+            float ring = ringAt(rr, atan2f(ry / flat, rx));
+            if (ring > 0.02f && (ry > 0 || !inPlanet)) {  // anneau : la moitié du fond passe derrière la planète
+                bool shade = ry < 0 && dx * lx + dy * ly < 0 && fabsf(dx * ly - dy * lx) / 0.725f < R;  // ombre de la planète, du côté opposé à la lumière
+                float v = ring * (shade ? 0.3f : 1);
+                ImVec4 c = hsv(h0, sa * 0.35f, 0.45f + 0.55f * v); c.w = 0.3f + 0.65f * v;
+                put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
                 continue;
             }
-            if (d <= 0) continue;
-            ImVec4 c = hsv(h0 + (m - 0.5f) * 0.05f, sa * (1.1f - 0.5f * m), 0.35f + 0.65f * d);  // nuances de l'accent seulement
-            c.w = 0.25f + 0.6f * d;
-            put(x, y, ramp[1 + (int)(d * (nr - 1))], c);
+            if (inPlanet) {  // sphère éclairée, bandes de nuages qui dérivent, ombre des anneaux
+                float nx = dx / R, ny = dy / R, nz = sqrtf(1 - d2);
+                float lum = std::max(0.f, nx * lx + ny * ly + nz * lz);
+                float lat = ry / R, band = 0.78f + 0.22f * sinf(lat * 15 + 1.7f * fbm(rx / R * 1.5f + t * 0.03f, lat * 3));
+                float v = std::min(1.f, lum * band * 1.15f);
+                if (fabsf(ry / R - 0.06f) < 0.07f && lum > 0) v *= 0.45f;  // ombre fine des anneaux sur la planète
+                if (v < 0.04f) continue;  // face cachée : noire, elle masque les étoiles
+                ImVec4 c = hsv(h0 + lat * 0.02f, sa * (0.9f - 0.3f * v), 0.3f + 0.7f * v); c.w = 0.35f + 0.65f * v;
+                put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
+                continue;
+            }
+            {   // galaxie spirale au loin : deux bras qui tournent lentement, bulbe brillant
+                float gx = ((x + 0.5f) * cw - gc.x) / G, gy = ((y + 0.5f) * chh - gc.y) / (G * 0.55f);
+                float r = sqrtf(gx * gx + gy * gy);
+                if (r < 1.3f) {
+                    float an = atan2f(gy, gx) + t * 0.04f;
+                    float arm = powf(0.5f + 0.5f * cosf(2 * (an - logf(r + 0.05f) * 2.4f)), 3) * expf(-r * 2.2f) * 1.6f;
+                    float v = std::min(1.f, arm + expf(-r * r * 30) * 1.2f) * (0.8f + 0.2f * hash2(x, y + 7));
+                    if (v > 0.12f) {
+                        ImVec4 c = hsv(h0, sa * 0.5f * (1 - v * 0.5f), 0.4f + 0.6f * v); c.w = 0.2f + 0.6f * v;
+                        put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
+                        continue;
+                    }
+                }
+            }
+            if (hash2(x * 7 + 3, y * 13 + 1) > 0.992f) {  // étoile qui scintille
+                float tw = 0.5f + 0.5f * sinf(t * 2.5f + hash2(x, y) * 40);
+                ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.3f + 0.55f * tw;
+                put(x, y, tw > 0.75f ? '*' : tw > 0.4f ? '+' : '.', c);
+                continue;
+            }
+            float n = fbm(x * 0.04f + t * 0.02f, y * 0.07f - t * 0.015f), d = std::clamp((n - 0.5f) * 2.2f, 0.f, 1.f);  // poussière d'étoiles, discrète
+            if (d > 0) { ImVec4 c = hsv(h0, sa * 0.8f, 0.3f + 0.4f * d); c.w = 0.12f + 0.3f * d; put(x, y, ramp[1 + (int)(d * 3)], c); }
         }
     } else if (kind == 1) {  // champ d'étoiles qui viennent vers toi
         float cx = cols / 2.f, cy = rows / 2.f;
@@ -4509,7 +4550,7 @@ static void settingsView() {
     }
     if (g_set.bg == 5 || g_set.bg >= 10) { ImGui::SameLine(); ImGui::TextDisabled("(only moves when Glass is in the foreground)"); }
     if (g_set.bg >= 10) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
-        static const char* names[][2] = {{"Nebula", "Drifting clouds, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"}};
+        static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"}};
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("ASCII style"); ImGui::SameLine(lw);
         float tw = 150 * S, th = 90 * S, gap = 12 * S, x0 = ImGui::GetCursorPosX();
         int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + gap) / (tw + gap)));
