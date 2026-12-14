@@ -1115,7 +1115,8 @@ static void onEngine(const std::string& line) try {
         int st = (int)jnum(j, "status");
         if (st < 200 || st >= 300) {
             g_status = "Spotify: " + (jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg"));
-            if (jstr(j, "id") == "play" && g_sp) {  // le lecteur officiel refuse ce titre
+            if (jstr(j, "id") == "play:" + std::to_string(g_gen.load()) && g_sp) {  // le lecteur officiel refuse ce titre (pas une réponse en retard d'un ancien)
+                wvPost({{"cmd", "stop"}});  // il ne doit pas démarrer plus tard par-dessus YouTube (limite de requêtes)
                 g_sp = false; g_loading = false;
                 if (g_set.source == 0 && g_has) ytPlay(g_cur);
                 else g_failed = true;
@@ -1914,7 +1915,7 @@ static void startTrack(const Track& t) {
         else if (web) swPost({{"cmd", "play"}, {"id", t.uri.substr(t.uri.rfind(':') + 1)}});
         else {
             wvPost({{"cmd", "expect"}, {"uri", t.uri}});
-            send({{"cmd", "api"}, {"id", "play"}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {t.uri}}}}});
+            send({{"cmd", "api"}, {"id", "play:" + std::to_string(g_gen.load())}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {t.uri}}}}});
         }
         return;
     }
@@ -2410,6 +2411,7 @@ static void onPlayer(const json& j) {  // messages de la page Spotify (g_mx tenu
     else if (t == "error") g_status = "Spotify player: " + jstr(j, "msg");
     else if (t == "ended" && mine) g_spEnded = true;
     else if (t == "state" && mine) webState(j);
+    else if (t == "state" && !j.value("paused", true)) wvPost({{"cmd", "pause"}});  // démarré en retard : un seul son à la fois
 }
 
 static void onApple(const json& j) {  // messages de la page Apple Music (g_mx tenu)
@@ -2461,7 +2463,7 @@ static void onApple(const json& j) {  // messages de la page Apple Music (g_mx t
             g_status = "Apple Music only gives previews (connect an account with a subscription)";
             if (g_set.source == 0) ytPlay(g_cur); else { stopSp(); g_failed = true; }
         } else webState(j);
-    }
+    }    else if (t == "state" && !j.value("paused", true)) amPost({{"cmd", "pause"}});  // démarré en retard : un seul son à la fois
 }
 
 
@@ -2558,6 +2560,7 @@ static void onSpWeb(const json& j) {  // messages du lecteur web Spotify (Free, 
     else if (t == "ad" && mine) { g_status = "Spotify ad... your song comes right after"; g_spT = now(); }
     else if (t == "ended" && mine) g_spEnded = true;
     else if (t == "state" && mine) { if (g_status.rfind("Spotify ad", 0) == 0) g_status.clear(); webState(j); }
+    else if (t == "state" && !j.value("paused", true)) swPost({{"cmd", "pause"}});  // démarré en retard : un seul son à la fois
     else if (t == "error" && mine && jstr(j, "cmd") == "play") {
         g_status = "Spotify web player: " + jstr(j, "msg");
         g_sp = g_spWeb = false; g_loading = false;
