@@ -112,7 +112,8 @@ void frame();     // construit l'interface (entre NewFrame et Render)
 void dropped(const std::vector<fs::path>& paths);
 void onWeb(int id, const std::string& msg);  // msg {"t":"hidden"} : l'utilisateur a fermé la fenêtre de connexion
 void media(int cmd);
-void desktopFrame(ImDrawList* dl, ImVec2 size);  // dessine le fond animé du bureau  // 1 lecture/pause, 2 suivant, 3 précédent
+void desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens);  // dessine le bureau ; screens : écrans (x, y, w, h), le principal d'abord
+int desktopFps();  // images par seconde voulues pour le bureau  // 1 lecture/pause, 2 suivant, 3 précédent
 bool caption(float x, float y, float w, float h);  // zone qui déplace la fenêtre
 bool mini();
 bool trayOn();

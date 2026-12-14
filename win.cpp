@@ -1032,7 +1032,7 @@ static HANDLE g_frameWait;  // signalé quand le compositeur peut prendre une no
 static const UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 // ---------- fond d'écran animé : une fenêtre glissée derrière les icônes du bureau (WorkerW), dessinée ~30 fois par seconde ----------
-static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; } g_desk;
+static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; std::vector<ImVec4> mons; } g_desk;
 static HWND deskParent() {
     HWND progman = FindWindowW(L"Progman", nullptr);
     if (!progman) return nullptr;
@@ -1062,6 +1062,15 @@ void plat::setDesktopBg(bool on) {
     RECT r;
     GetClientRect(parent, &r);
     g_desk.w = std::max(1L, r.right); g_desk.h = std::max(1L, r.bottom);
+    struct Mons { std::vector<ImVec4>* v; int vx, vy; } ms{&g_desk.mons, GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {  // chaque écran, en coordonnées du bureau (le principal d'abord)
+        auto* c = (Mons*)lp;
+        MONITORINFO mi{sizeof mi};
+        GetMonitorInfoW(hm, &mi);
+        ImVec4 rc{(float)(mi.rcMonitor.left - c->vx), (float)(mi.rcMonitor.top - c->vy), (float)(mi.rcMonitor.right - mi.rcMonitor.left), (float)(mi.rcMonitor.bottom - mi.rcMonitor.top)};
+        if (mi.dwFlags & MONITORINFOF_PRIMARY) c->v->insert(c->v->begin(), rc); else c->v->push_back(rc);
+        return TRUE;
+    }, (LPARAM)&ms);
     g_desk.hwnd = CreateWindowExW(0, L"GlassDesktop", L"", WS_CHILD | WS_VISIBLE, 0, 0, g_desk.w, g_desk.h, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_desk.hwnd) return;
     IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; IDXGIFactory* f = nullptr;
@@ -1078,14 +1087,14 @@ void plat::setDesktopBg(bool on) {
 static void deskRender() {  // une liste de dessin à part, rendue dans la fenêtre du bureau (même si Glass est réduit)
     if (!g_desk.rtv || ImGui::GetFrameCount() == 0) return;
     double t = nowS();
-    if (t - g_desk.last < 1 / 30.0) return;
+    if (t - g_desk.last < 1.0 / std::max(1, app::desktopFps()) - 0.005) return;
     g_desk.last = t;
     static ImDrawList* dl = new ImDrawList(ImGui::GetDrawListSharedData());
     ImVec2 size{(float)g_desk.w, (float)g_desk.h};
     dl->_ResetForNewFrame();
     dl->PushTexture(ImGui::GetIO().Fonts->TexRef);
     dl->PushClipRect({0, 0}, size);
-    app::desktopFrame(dl, size);
+    app::desktopFrame(dl, size, g_desk.mons);
     dl->PopClipRect();
     dl->PopTexture();
     ImDrawData dd;
@@ -1303,7 +1312,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         int t = app::timeoutMs(visible, GetForegroundWindow() == g_hwnd);
         if (visible && nowS() - g_lastInput < 1.0) t = t < 0 ? 15 : std::min(t, 15);  // survol : fluide, plafonné à ~60 images/s
         if (visible && g_resizeW) t = 15;
-        if (g_desk.hwnd) t = t < 0 ? 33 : std::min(t, 33);  // fond d'écran animé : ~30 images/s
+        if (g_desk.hwnd) { int dt = 1000 / std::max(1, app::desktopFps()); t = t < 0 ? dt : std::min(t, dt); }  // bureau : ~30 images/s animé, 1/s pour la carte seule
         // On ne redessine que pour : nos propres messages (souris, clavier, peinture), un réveil (WM_APP) ou le délai écoulé.
         // Le lecteur web poste beaucoup de messages internes sur ce thread : ils ne doivent pas déclencher d'image.
         bool redraw = MsgWaitForMultipleObjectsEx(0, nullptr, t < 0 ? INFINITE : (DWORD)t, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT;
