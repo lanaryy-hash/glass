@@ -67,6 +67,7 @@ struct Settings {
     int eqPreset = 0;                            // préréglage choisi (-1 = réglé à la main)
     std::string wall;                            // fond Evangelion : "wh:<chemin Wallhaven>" de la galerie, ou ton image ("" = la 1re de la galerie)
     std::vector<std::string> pinned = {"glass:favoris", "spotify:collection", "local", "glass:recent"};  // en haut de la bibliothèque
+    std::vector<std::string> searchHist;         // recherches récentes, la plus récente d'abord
 };
 static Settings g_set;
 
@@ -214,7 +215,7 @@ static void saveSettings() {
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
               {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"stopAtEnd", s.stopAtEnd},
-              {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
+              {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify},
               {"eq", std::vector<float>(s.eq, s.eq + 10)}, {"eqOn", s.eqOn}, {"eqPreset", s.eqPreset}};
@@ -230,7 +231,7 @@ static void loadSettings() {
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
     get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("stopAtEnd", s.stopAtEnd);
-    get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
+    get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
     get("notify", s.notify);
     if (j.contains("eq") && j["eq"].is_array() && j["eq"].size() == 10)
         for (int i = 0; i < 10; i++) if (j["eq"][i].is_number()) s.eq[i] = std::clamp(j["eq"][i].get<float>(), -12.f, 12.f);
@@ -1915,7 +1916,14 @@ static std::vector<Track> customRadio(const std::string& song, const std::string
         const json& d = jget(s, "data");
         if (d.is_array() && !d.empty() && deezerTrack(d[0], seed)) near = deezerRadio(seed.artist);
     }
-    if (near.empty() && !artist.empty()) near = deezerRadio(artist);
+    if (near.empty() && !artist.empty()) {  // « A + B + C » (radio d'une playlist) : les radios de chacun, mêlées
+        std::vector<std::vector<Track>> each;
+        for (size_t a = 0, b; a <= artist.size(); a = b + 3) {
+            b = artist.find(" + ", a); if (b == std::string::npos) b = artist.size();
+            if (b > a) each.push_back(deezerRadio(artist.substr(a, b - a)));
+        }
+        for (size_t i = 0; i < 50; i++) for (auto& e : each) if (i < e.size()) near.push_back(e[i]);
+    }
     if (!style.empty()) {
         // Les playlists de n'importe qui sont souvent mal nommées (« Lofi » pleine de reggaeton) : on choisit, dans l'ordre,
         // celles qui mêlent l'artiste et le style, sinon celles des éditeurs Deezer, sinon les autres ; toujours avec le style dans le titre.
@@ -3534,6 +3542,20 @@ static bool hasI(const std::string& s, const char* q) {
 }
 
 // Recherche : ta bibliothèque tout de suite, le catalogue Spotify une demi-seconde après la frappe.
+// Retient une recherche envoyée. On tape lettre par lettre : « trip » puis « trippie » ne garde que « trippie ».
+static void rememberSearch(const std::string& q) {
+    auto& h = g_set.searchHist;
+    std::string lq = lower(q);
+    if (!h.empty()) {
+        std::string l0 = lower(h[0]);
+        if (l0.rfind(lq, 0) == 0) return;            // on efface des lettres : la recherche plus longue reste
+        if (lq.rfind(l0, 0) == 0) h.erase(h.begin());  // on continue de taper : elle remplace la précédente
+    }
+    h.erase(std::remove_if(h.begin(), h.end(), [&](const std::string& x) { return lower(x) == lq; }), h.end());
+    h.insert(h.begin(), q);
+    if (h.size() > 8) h.resize(8);
+    saveSettings();
+}
 static void updateSearch() {
     g_search.tracks.clear();
     g_search.loaded = true;
@@ -3571,6 +3593,20 @@ static void navItem(const char* id, const char* icon, const char* label, const c
     dl->AddText(g_bold, 15 * S, p + ImVec2{46 * S, h * 0.5f - 10 * S}, sel ? col(1, 1, 1) : col(1, 1, 1, 0.85f), label);
 }
 
+// Les 3 artistes qui reviennent le plus dans une liste, « A + B + C » (radio d'une playlist).
+static std::string topArtists(const List& l) {
+    std::map<std::string, int> n;
+    for (auto& t : l.tracks) if (std::string a = firstArtist(t.artist); !a.empty()) n[a]++;
+    std::vector<std::pair<int, std::string>> v;
+    for (auto& [a, c] : n) v.push_back({-c, a});
+    std::sort(v.begin(), v.end());
+    std::string out;
+    for (size_t i = 0; i < std::min<size_t>(3, v.size()); i++) out += (out.empty() ? "" : " + ") + v[i].second;
+    return out;
+}
+static std::string g_pendingPlay;  // liste à lancer dès qu'elle est chargée
+static Track g_radioFrom;           // « Start radio » sur ce titre, traité en fin d'image
+static std::string g_radioArtists;  // « Start radio » sur une playlist : ses artistes principaux, « A + B + C »
 static void sidebarItem(List& l, int index) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::PushID(l.uri.c_str());
@@ -3585,6 +3621,7 @@ static void sidebarItem(List& l, int index) {
     if (ImGui::BeginPopupContextItem()) {
         if (ImGui::MenuItem("Play")) { if (!l.tracks.empty()) play(l.uri, 0); }
         if (ImGui::MenuItem("Add to queue")) for (auto& t : l.tracks) g_queue.push_back(t);
+        if (l.loaded && !l.tracks.empty() && l.uri.rfind("radio:", 0) != 0 && ImGui::MenuItem("Start radio")) g_radioArtists = topArtists(l);
         if (l.uri != "local" && ImGui::MenuItem("Download for offline listening")) downloadAll(l);
         auto& pins = g_set.pinned;
         auto pin = std::find(pins.begin(), pins.end(), l.uri);
@@ -3614,8 +3651,6 @@ static void sidebarItem(List& l, int index) {
     ImGui::PopID();
 }
 
-static std::string g_pendingPlay;  // liste à lancer dès qu'elle est chargée
-static Track g_radioFrom;           // « Start radio » sur ce titre, traité en fin d'image
 // Crée (ou retire) une radio perso, l'ajoute à la section RADIO et l'ouvre. g_mx tenu.
 static std::string makeRadio(const std::string& song, const std::string& artist, const std::string& style) {
     // tabulation entre les champs : on ne peut pas en taper une dans les cases
@@ -3740,7 +3775,31 @@ static void sidebar() {
     if (g_view == "search" && g_searchBuf[0] && g_searchSent != g_searchBuf && now() - g_searchT > 0.5) {
         g_searchSent = g_searchBuf;
         searchCatalog(g_searchSent);
+        rememberSearch(g_searchSent);
     }
+    // historique : sous la case quand on clique dedans sans rien taper ; reste affiché le temps du clic sur une recherche
+    static bool histHover = false;
+    if ((ImGui::IsItemActive() || histHover) && !g_searchBuf[0] && !g_set.searchHist.empty()) {
+        ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+        ImGui::SetNextWindowPos({r0.x, r1.y + 4 * S});
+        ImGui::SetNextWindowSizeConstraints({r1.x - r0.x, 0}, {r1.x - r0.x, FLT_MAX});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.08f, 0.08f, 0.1f, 0.97f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
+        ImGui::Begin("##searchhist", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav);
+        ImGui::TextDisabled("Recent searches");
+        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("Clear").x);
+        bool clear = ImGui::SmallButton("Clear");
+        std::string pick;
+        for (auto& h : g_set.searchHist) if (ImGui::Selectable(h.c_str())) pick = h;
+        histHover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        ImGui::End();
+        ImGui::PopStyleVar(); ImGui::PopStyleColor();
+        if (clear) { g_set.searchHist.clear(); saveSettings(); histHover = false; }
+        if (!pick.empty()) {
+            snprintf(g_searchBuf, sizeof g_searchBuf, "%s", pick.c_str());
+            g_view = "search"; g_lyricsOpen = false; updateSearch(); histHover = false;
+        }
+    } else histHover = false;
     if (!g_engineOk) ImGui::TextDisabled("Spotify: engine stopped");
     else if (!g_spReady) ImGui::TextDisabled("Spotify: connecting...");
     ImGui::Spacing();
@@ -5086,6 +5145,78 @@ static void homeView() {
 }
 
 // Stats façon « Wrapped » : temps d'écoute, artistes et titres les plus écoutés, heures d'écoute (depuis history.jsonl).
+// Chiffres d'une période d'écoute (page Stats et Wrapped). Copies des écoutes : g_history peut grandir pendant qu'on les affiche.
+struct Agg { long long ms = 0; int plays = 0; Play last; };
+struct Recap {
+    long long total = 0, prevMs = 0, bestDay = 0, bestMs = 0;  // bestDay : jour (secondes, midi local)
+    int plays = 0, streak = 0, fresh = 0, days = 0, topHour = 0;
+    double hours[24] = {};
+    std::vector<std::pair<std::string, Agg>> arts, songs;  // triés : minutes / écoutes
+};
+static Recap recapSince(long long since, long long nowS) {
+    Recap r;
+    std::map<std::string, Agg> byArtist, bySong;
+    std::map<long long, long long> days;     // jour -> ms écoutées
+    std::map<std::string, long long> first;  // première écoute de chaque artiste, sur tout l'historique
+    long long span = nowS - since;
+    auto dayOf = [](long long t) { std::time_t tt = (std::time_t)t; std::tm d = *std::localtime(&tt); d.tm_hour = 12; d.tm_min = d.tm_sec = 0; return (long long)std::mktime(&d); };
+    for (auto& p : g_history) {
+        first.emplace(firstArtist(p.artist), p.t);
+        if (p.t < since) { if (since > 0 && p.t >= since - span) r.prevMs += p.ms; continue; }
+        r.total += p.ms; r.plays++;
+        Agg& a = byArtist[firstArtist(p.artist)]; a.ms += p.ms; a.plays++; a.last = p;
+        Agg& t = bySong[p.uri]; t.ms += p.ms; t.plays++; t.last = p;
+        std::time_t pt = (std::time_t)p.t;
+        r.hours[std::localtime(&pt)->tm_hour] += p.ms / 60000.0;
+        days[dayOf(p.t)] += p.ms;
+    }
+    r.arts.assign(byArtist.begin(), byArtist.end());
+    r.songs.assign(bySong.begin(), bySong.end());
+    std::sort(r.arts.begin(), r.arts.end(), [](auto& x, auto& y) { return x.second.ms > y.second.ms; });
+    std::sort(r.songs.begin(), r.songs.end(), [](auto& x, auto& y) { return x.second.plays != y.second.plays ? x.second.plays > y.second.plays : x.second.ms > y.second.ms; });
+    int run = 0; long long prev = 0;
+    for (auto& [d, ms] : days) {
+        run = d - prev > 0 && d - prev < 86400 + 7200 ? run + 1 : 1;  // jour suivant (± changement d'heure)
+        r.streak = std::max(r.streak, run); prev = d;
+        if (ms > r.bestMs) { r.bestMs = ms; r.bestDay = d; }
+    }
+    r.days = (int)days.size();
+    for (auto& [a, t] : first) if (since > 0 && t >= since) r.fresh++;
+    r.topHour = (int)(std::max_element(r.hours, r.hours + 24) - r.hours);
+    return r;
+}
+// Genre principal des 8 artistes les plus écoutés (iTunes, sans compte) ; "" tant que les réponses ne sont pas là. g_mx tenu.
+static std::map<std::string, std::string> g_genre;  // artiste -> genre, "?" pendant la recherche
+static std::string topGenre(const Recap& r) {
+    std::map<std::string, long long> by;
+    for (size_t i = 0; i < std::min<size_t>(8, r.arts.size()); i++) {
+        const std::string& a = r.arts[i].first;
+        auto it = g_genre.find(a);
+        if (it == g_genre.end()) {
+            g_genre[a] = "?";
+            std::thread([a] {
+                json j = json::parse(plat::httpGet("https://itunes.apple.com/search?entity=musicArtist&limit=1&term=" + urlEnc(a)), nullptr, false);
+                const json& res = jget(j, "results");
+                std::string g = res.is_array() && !res.empty() ? jstr(res[0], "primaryGenreName") : "";
+                std::lock_guard lk(g_mx); g_genre[a] = g; wake();
+            }).detach();
+        } else if (it->second != "?" && !it->second.empty()) by[it->second] += r.arts[i].second.ms;
+    }
+    return by.empty() ? "" : std::max_element(by.begin(), by.end(), [](auto& x, auto& y) { return x.second < y.second; })->first;
+}
+static std::string dayName(long long d, const char* fmt = "%b %d") { char b[32] = ""; std::time_t tt = (std::time_t)d; std::strftime(b, sizeof b, fmt, std::localtime(&tt)); return b; }
+static void savePlaylist(const std::string& name, const Recap& r) {  // tes 30 titres les plus écoutés, dans tes playlists Glass. g_mx tenu
+    List l{"glass:" + std::to_string(nowId()), name};
+    for (size_t i = 0; i < std::min<size_t>(30, r.songs.size()); i++) {
+        const Play& q = r.songs[i].second.last;
+        l.tracks.push_back(Track{q.uri, q.title, q.artist, "", q.image, 0});
+    }
+    l.own = l.loaded = true;
+    g_lists.push_back(l); saveMine(); g_view = l.uri;
+}
+static long long yearStart(long long nowS) { std::time_t tt = (std::time_t)nowS; std::tm y = *std::localtime(&tt); y.tm_mon = 0; y.tm_mday = 1; y.tm_hour = y.tm_min = y.tm_sec = 0; return (long long)std::mktime(&y); }
+static void openWrapped();
+
 static void statsView() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(g_bold, 36); ImGui::TextUnformatted("Your stats"); ImGui::PopFont();
@@ -5094,20 +5225,11 @@ static void statsView() {
     long long nowS = nowId() / 1000, since = 0;
     if (period == 0) since = nowS - 7 * 86400;
     else if (period == 1) since = nowS - 30 * 86400;
-    else if (period == 2) { std::time_t tt = (std::time_t)nowS; std::tm y = *std::localtime(&tt); y.tm_mon = 0; y.tm_mday = 1; y.tm_hour = y.tm_min = y.tm_sec = 0; since = (long long)std::mktime(&y); }
-    struct Agg { long long ms = 0; int plays = 0; const Play* last = nullptr; };
-    std::map<std::string, Agg> byArtist, bySong;
-    long long total = 0;
-    int plays = 0;
-    double hours[24] = {};
-    for (auto& p : g_history) {
-        if (p.t < since) continue;
-        total += p.ms; plays++;
-        Agg& a = byArtist[firstArtist(p.artist)]; a.ms += p.ms; a.plays++; a.last = &p;
-        Agg& t = bySong[p.uri]; t.ms += p.ms; t.plays++; t.last = &p;
-        std::time_t pt = (std::time_t)p.t;
-        hours[std::localtime(&pt)->tm_hour] += p.ms / 60000.0;
-    }
+    else if (period == 2) since = yearStart(nowS);
+    Recap rc = recapSince(since, nowS);
+    long long total = rc.total;
+    int plays = rc.plays;
+    auto& arts = rc.arts; auto& songs = rc.songs; double* hours = rc.hours;
     ImGui::Dummy({0, 10 * S});
     if (!plays) {
         ImGui::TextDisabled(g_history.empty() ? "Glass counts every song you listen to for at least 30 seconds, starting now. Play some music and come back!"
@@ -5117,9 +5239,18 @@ static void statsView() {
     float avail = ImGui::GetContentRegionAvail().x, gap = 14 * S;
     ImVec4 a4 = acc();
 
+    // ton année en histoire animée
+    {
+        std::string y = dayName(nowS, "%Y");
+        ImGui::PushStyleColor(ImGuiCol_Button, a4); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0, 0, 0, 1});
+        if (ImGui::Button(("  Your " + y + " Wrapped  ").c_str(), {0, 40 * S})) openWrapped();
+        ImGui::PopStyleColor(2);
+        ImGui::Dummy({0, 6 * S});
+    }
+
     // trois grands chiffres
     {
-        std::string nums[3] = {std::to_string(total / 60000), std::to_string(plays), std::to_string(byArtist.size())};
+        std::string nums[3] = {std::to_string(total / 60000), std::to_string(plays), std::to_string(arts.size())};
         const char* labels[3] = {"minutes listened", "songs played", "artists"};
         float cw = (avail - gap * 2) / 3, ch = 118 * S;
         ImVec2 p = ImGui::GetCursorScreenPos();
@@ -5133,9 +5264,32 @@ static void statsView() {
         ImGui::Dummy({avail, ch});
     }
 
-    std::vector<std::pair<std::string, Agg>> arts(byArtist.begin(), byArtist.end()), songs(bySong.begin(), bySong.end());
-    std::sort(arts.begin(), arts.end(), [](auto& x, auto& y) { return x.second.ms > y.second.ms; });
-    std::sort(songs.begin(), songs.end(), [](auto& x, auto& y) { return x.second.plays != y.second.plays ? x.second.plays > y.second.plays : x.second.ms > y.second.ms; });
+    // récap : genre, série de jours, plus gros jour, nouveaux artistes, évolution ; et tes top titres en playlist
+    {
+        shelfTitle("Your recap");
+        std::string g = topGenre(rc);
+        std::string val[4] = {g.empty() ? "..." : g, std::to_string(rc.streak) + (rc.streak > 1 ? " days" : " day"),
+                              dayName(rc.bestDay) + " · " + std::to_string(rc.bestMs / 60000) + " min", std::to_string(since > 0 ? rc.fresh : rc.days)};
+        const char* lab[4] = {"top genre", "longest streak in a row", "biggest day", since > 0 ? "new artists discovered" : "days with music"};
+        float cw = (avail - gap * 3) / 4, ch = 84 * S;
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        for (int i = 0; i < 4; i++) {
+            ImVec2 q = p + ImVec2{(cw + gap) * i, 0};
+            dl->AddRectFilled(q, q + ImVec2{cw, ch}, col(1, 1, 1, 0.05f), 16 * S);
+            textAt(dl, q + ImVec2{16 * S, 14 * S}, cw - 28 * S, col(1, 1, 1), val[i], g_bold, 22);
+            textAt(dl, q + ImVec2{16 * S, ch - 28 * S}, cw - 28 * S, col(1, 1, 1, 0.6f), lab[i]);
+        }
+        ImGui::Dummy({avail, ch + 6 * S});
+        if (rc.prevMs > 0) {  // par rapport à la période d'avant, de même durée
+            int pct = (int)std::lround(100.0 * (total - rc.prevMs) / rc.prevMs);
+            std::string cmp = (pct >= 0 ? "+" : "") + std::to_string(pct) + "% listening time compared to the previous " + (period == 0 ? "7 days" : period == 1 ? "30 days" : "period");
+            ImGui::TextColored(pct >= 0 ? acc() : ImVec4{1, 1, 1, 0.6f}, "%s", cmp.c_str());
+            ImGui::SameLine();
+        }
+        static const char* names[4] = {"7 days", "30 days", "This year", "All time"};
+        if (ImGui::SmallButton("Save my top songs as a playlist")) { savePlaylist(std::string("Wrapped · ") + names[period], rc); return; }
+        ImGui::Dummy({0, 6 * S});
+    }
 
     // ton artiste n°1, en grand
     {
@@ -5179,7 +5333,7 @@ static void statsView() {
         shelfTitle("Top songs");
         int playAt = -1, n = std::min(10, (int)songs.size());
         for (int i = 0; i < n; i++) {
-            const Play& p = *songs[i].second.last;
+            const Play& p = songs[i].second.last;
             ImGui::PushID(6000 + i);
             ImVec2 q = ImGui::GetCursorScreenPos();
             float rh = 56 * S, cs = 44 * S;
@@ -5197,7 +5351,7 @@ static void statsView() {
         }
         if (playAt >= 0) {
             List l{"stats:top", "Top songs"};
-            for (int i = 0; i < n; i++) { const Play& p = *songs[i].second.last; l.tracks.push_back(Track{p.uri, p.title, p.artist, "", p.image, 0}); }
+            for (int i = 0; i < n; i++) { const Play& p = songs[i].second.last; l.tracks.push_back(Track{p.uri, p.title, p.artist, "", p.image, 0}); }
             l.hidden = l.loaded = l.requested = true;
             if (List* old = findList(l.uri)) *old = std::move(l); else g_lists.push_back(std::move(l));
             play("stats:top", playAt);
@@ -5888,10 +6042,329 @@ static void glassPanel(ImDrawList* dl, ImVec2 a, ImVec2 b, float r) {
     dl->PopClipRect();
 }
 
+// ---------- Wrapped : ton année en histoire animée, plein écran, diapo par diapo ----------
+enum WrSlide { WR_INTRO, WR_MINUTES, WR_GENRE, WR_ARTIST, WR_ARTISTS, WR_SONG, WR_SONGS, WR_HABITS, WR_DISCOVER, WR_SUMMARY };
+static bool g_wrapped = false;
+static Recap g_wr;                 // chiffres de l'année, figés à l'ouverture
+static std::string g_wrYear;
+static std::vector<int> g_wrSlides;
+static int g_wrAt = 0;
+static double g_wrT = 0;           // début de la diapo en cours
+static std::vector<int> g_wrTrack; // titre à lancer pour chaque diapo (index dans "stats:wrsound"), -1 : la musique continue
+static bool g_wrMusic = true;
+static std::string g_wrSeek;       // titre qu'on vient de lancer : on saute au refrain dès qu'il joue
+static double g_wrSeekT = 0;
+// La musique suit l'histoire : chaque diapo qui a son titre le lance (s'il ne joue pas déjà).
+static void wrSound() {  // g_mx tenu
+    if (!g_wrMusic || g_wrAt >= (int)g_wrTrack.size() || g_wrTrack[g_wrAt] < 0) return;
+    List* l = findList("stats:wrsound");
+    int i = g_wrTrack[g_wrAt];
+    if (!l || i >= (int)l->tracks.size() || (g_has && g_cur.uri == l->tracks[i].uri)) return;
+    play("stats:wrsound", i);
+    g_wrSeek = l->tracks[i].uri; g_wrSeekT = now();
+}
+static void openWrapped() {  // g_mx tenu
+    long long nowS = nowId() / 1000;
+    g_wr = recapSince(yearStart(nowS), nowS);
+    if (!g_wr.plays) { g_status = "Nothing listened to this year yet"; return; }
+    g_wrYear = dayName(nowS, "%Y");
+    g_wrSlides = {WR_INTRO, WR_MINUTES, WR_GENRE, WR_ARTIST};
+    if (g_wr.arts.size() >= 3) g_wrSlides.push_back(WR_ARTISTS);
+    g_wrSlides.push_back(WR_SONG);
+    if (g_wr.songs.size() >= 3) g_wrSlides.push_back(WR_SONGS);
+    g_wrSlides.push_back(WR_HABITS);
+    if (g_wr.fresh > 0) g_wrSlides.push_back(WR_DISCOVER);
+    g_wrSlides.push_back(WR_SUMMARY);
+    // les titres de l'histoire, dans une liste cachée : à la fin de l'un, le suivant enchaîne
+    List snd{"stats:wrsound", "Wrapped " + g_wrYear};
+    snd.hidden = snd.loaded = snd.requested = true;
+    auto add = [&](const Play& x) {
+        for (int i = 0; i < (int)snd.tracks.size(); i++) if (snd.tracks[i].uri == x.uri) return i;
+        snd.tracks.push_back(Track{x.uri, x.title, x.artist, "", x.image, 0});
+        return (int)snd.tracks.size() - 1;
+    };
+    // un titre différent par diapo. Ton artiste n°1 : son titre le plus écouté ; si c'est aussi ton titre de l'année,
+    // il continue simplement sur la diapo du titre (sans repartir de zéro). Les autres : le titre le plus écouté pas encore pris.
+    std::set<std::string> used;
+    auto pick = [&](const std::string& artist, size_t from) -> const Play* {
+        for (size_t i = from; i < g_wr.songs.size(); i++) {
+            const Play& x = g_wr.songs[i].second.last;
+            if (!used.count(x.uri) && (artist.empty() || firstArtist(x.artist) == artist)) { used.insert(x.uri); return &x; }
+        }
+        return nullptr;
+    };
+    std::map<int, const Play*> chosen;
+    for (int kind : {WR_ARTIST, WR_SONG, WR_SONGS, WR_ARTISTS, WR_INTRO})
+        if (std::find(g_wrSlides.begin(), g_wrSlides.end(), kind) != g_wrSlides.end()) {
+            if (kind == WR_SONG) { chosen[kind] = &g_wr.songs[0].second.last; used.insert(g_wr.songs[0].second.last.uri); continue; }  // même titre : il continue
+            chosen[kind] = kind == WR_SONGS ? pick("", 1) : kind == WR_ARTIST ? pick(g_wr.arts[0].first, 0)
+                         : kind == WR_ARTISTS ? pick(g_wr.arts[1].first, 0) : pick("", 2);
+        }
+    // artiste n°1 et titre de l'année identiques : « Top artists » (entre les deux) le laisse jouer, sans couper ni le relancer
+    if (chosen[WR_ARTIST] && chosen[WR_SONG] && chosen[WR_ARTIST]->uri == chosen[WR_SONG]->uri) chosen.erase(WR_ARTISTS);
+    g_wrTrack.assign(g_wrSlides.size(), -1);
+    for (size_t k = 0; k < g_wrSlides.size(); k++)
+        if (auto it = chosen.find(g_wrSlides[k]); it != chosen.end() && it->second) g_wrTrack[k] = add(*it->second);
+    for (size_t i = 0; i < std::min<size_t>(30, g_wr.songs.size()); i++) add(g_wr.songs[i].second.last);  // ensuite : ton top de l'année
+    if (List* old = findList(snd.uri)) *old = std::move(snd); else g_lists.push_back(std::move(snd));
+    g_wrAt = 0; g_wrT = now(); g_wrapped = true;
+    wrSound();
+}
+static ImVec4 hueShift(ImVec4 c, float dh, float sat, float val) {
+    float h, s, v, r, g, b;
+    ImGui::ColorConvertRGBtoHSV(c.x, c.y, c.z, h, s, v);
+    ImGui::ColorConvertHSVtoRGB(fmodf(h + dh + 10, 1), std::max(s, 0.45f) * sat, val, r, g, b);
+    return {r, g, b, 1};
+}
+// Texte centré, rétréci s'il est trop large.
+static void ctext(ImDrawList* dl, ImFont* f, float size, float cx, float y, ImU32 c, const std::string& s, float maxW) {
+    ImVec2 d = f->CalcTextSizeA(size, FLT_MAX, 0, s.c_str());
+    if (d.x > maxW && d.x > 0) { size *= maxW / d.x; d = f->CalcTextSizeA(size, FLT_MAX, 0, s.c_str()); }
+    dl->AddText(f, size, {cx - d.x / 2, y}, c, s.c_str());
+}
+static std::string fmtNum(long long n) {  // 12345 -> "12,345"
+    std::string s = std::to_string(n);
+    for (int i = (int)s.size() - 3; i > 0; i -= 3) s.insert(i, ",");
+    return s;
+}
+static void wrappedView(ImGuiViewport* vp) {
+    const float DUR = 7;  // secondes par diapo
+    ImGui::SetNextWindowPos(vp->Pos); ImGui::SetNextWindowSize(vp->Size); ImGui::SetNextWindowFocus();
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
+    ImGui::Begin("##wrapped", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleVar();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 P = vp->Pos, Z = vp->Size;
+    float t = (float)(now() - g_wrT), cx = P.x + Z.x / 2, cy = P.y + Z.y / 2, W = std::min(Z.x - 80 * S, 760 * S);
+    int n = (int)g_wrSlides.size(), kind = g_wrSlides[g_wrAt];
+    bool last = g_wrAt == n - 1;
+    g_anim = true;
+    auto E = [&](float delay, float len = 0.6f) { float x = std::clamp((t - delay) / len, 0.f, 1.f); return 1 - (1 - x) * (1 - x) * (1 - x); };  // arrivée en douceur
+    auto W4 = [](float a) { return col(1, 1, 1, a); };
+    ImVec4 a4 = acc();
+
+    // fond : dégradé de la couleur du thème, qui tourne d'une diapo à l'autre, et deux halos qui flottent
+    ImVec4 c1 = hueShift(a4, 0.07f * g_wrAt, 1.f, 0.42f), c2 = hueShift(a4, 0.07f * g_wrAt + 0.3f, 0.9f, 0.22f), c3 = hueShift(a4, 0.07f * g_wrAt - 0.15f, 1.f, 0.10f);
+    dl->AddRectFilledMultiColor(P, P + Z, ImGui::GetColorU32(c1), ImGui::GetColorU32(c2), ImGui::GetColorU32(c3), ImGui::GetColorU32(c3));
+    float T = (float)now();
+    glow(dl, {P.x + Z.x * (0.25f + 0.1f * sinf(T * 0.4f)), P.y + Z.y * (0.3f + 0.08f * cosf(T * 0.5f))}, Z.y * 0.7f, hueShift(a4, 0.07f * g_wrAt + 0.5f, 1, 1), 0.25f);
+    glow(dl, {P.x + Z.x * (0.75f + 0.08f * cosf(T * 0.3f)), P.y + Z.y * (0.7f + 0.1f * sinf(T * 0.45f))}, Z.y * 0.6f, hueShift(a4, 0.07f * g_wrAt - 0.2f, 1, 1), 0.22f);
+
+    // navigation : clic à gauche = retour, ailleurs = suivante ; flèches ; Échap ferme ; défilement auto
+    ImGui::SetCursorScreenPos(P);
+    ImGui::SetNextItemAllowOverlap();
+    int go = 0;
+    if (ImGui::InvisibleButton("##wrnav", Z)) go = ImGui::GetIO().MousePos.x < P.x + Z.x / 3 ? -1 : last ? 0 : 1;
+    ImGuiIO& io = ImGui::GetIO();
+    if (!io.KeyCtrl && !io.KeyAlt) {
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow)) go = 1;
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) go = -1;
+    }
+    if (!last && t > DUR) go = 1;
+    bool close = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+
+    // barres de progression en haut, une par diapo
+    {
+        float y = P.y + 18 * S, x0 = P.x + 24 * S, x1 = P.x + Z.x - 120 * S, g = 6 * S, sw = (x1 - x0 - g * (n - 1)) / n;
+        for (int i = 0; i < n; i++) {
+            float f = i < g_wrAt ? 1 : i > g_wrAt ? 0 : last ? 1 : std::min(t / DUR, 1.f);
+            ImVec2 a{x0 + (sw + g) * i, y};
+            dl->AddRectFilled(a, a + ImVec2{sw, 4 * S}, W4(0.25f), 2 * S);
+            if (f > 0) dl->AddRectFilled(a, a + ImVec2{sw * f, 4 * S}, W4(0.95f), 2 * S);
+        }
+        ImGui::SetCursorScreenPos({P.x + Z.x - 96 * S, P.y + 6 * S});
+        if (ImGui::Button("Close", {80 * S, 28 * S})) close = true;
+        ImGui::SetCursorScreenPos({P.x + Z.x - 96 * S, P.y + 40 * S});
+        if (ImGui::Button(g_wrMusic ? "Music on" : "Music off", {80 * S, 28 * S})) {
+            g_wrMusic = !g_wrMusic;
+            if (g_wrMusic) { wrSound(); if (g_has && !g_loading && !isPlaying()) togglePlay(); }  // rallumée : le titre en pause reprend
+        }
+        // coupée : on remet en pause tout ce qui démarre (un titre encore en chargement au moment du clic partirait sinon)
+        if (!g_wrMusic && isPlaying()) pausePlayback();
+        // au refrain : vers le tiers du titre, dès qu'il joue et qu'on connaît sa durée (abandon après 10 s)
+        if (!g_wrSeek.empty()) {
+            if (now() - g_wrSeekT > 10 || (g_has && !g_loading && g_cur.uri != g_wrSeek)) g_wrSeek.clear();
+            else if (g_has && g_cur.uri == g_wrSeek && isPlaying() && durMs() > 60000 && posMs() < 15000) { seekMs(durMs() / 3); g_wrSeek.clear(); }
+        }
+    }
+    // flèches retour / suivante sur les côtés, en grands ronds discrets
+    {
+        float r = 26 * S;
+        auto arrow = [&](const char* id, const char* icon, float x, bool on) {
+            ImVec2 c{x, cy};
+            ImGui::SetCursorScreenPos(c - ImVec2{r, r});
+            ImGui::BeginDisabled(!on);
+            bool hit = ImGui::InvisibleButton(id, {r * 2, r * 2});
+            ImGui::EndDisabled();
+            float a = !on ? 0.12f : ImGui::IsItemHovered() ? 0.32f : 0.18f;
+            dl->AddCircleFilled(c, r, col(1, 1, 1, a), 40);
+            iconAt(dl, c, icon, 22 * S, col(1, 1, 1, on ? 0.95f : 0.35f));
+            return hit;
+        };
+        if (arrow("##wrback", I_BACK, P.x + 44 * S, g_wrAt > 0)) go = -1;
+        if (arrow("##wrnext", I_FWD, P.x + Z.x - 44 * S, !last)) go = 1;
+    }
+
+    auto rise = [&](float e) { return (1 - e) * 30 * S; };  // le texte monte en apparaissant
+    ImFont* R = ImGui::GetFont();
+    switch (kind) {
+    case WR_INTRO: {
+        float e0 = E(0.2f), e1 = E(0.5f, 1.2f), e2 = E(1.4f), e3 = E(2.6f);
+        ctext(dl, g_bold, 22 * S, cx, cy - 150 * S + rise(e0), ImGui::GetColorU32(ImVec4{1, 1, 1, e0}), "GLASS WRAPPED", W);
+        ctext(dl, g_bold, (110 + 60 * e1) * S, cx, cy - 110 * S + rise(e1), W4(e1), g_wrYear, W);
+        ctext(dl, R, 30 * S, cx, cy + 90 * S + rise(e2), W4(e2), "Your year in music", W);
+        ctext(dl, R, 17 * S, cx, P.y + Z.y - 70 * S, W4(0.55f * e3), "Click or press -> to start", W);
+        break;
+    }
+    case WR_MINUTES: {
+        float e0 = E(0.2f), ec = E(0.7f, 2.2f), e2 = E(1.2f), e3 = E(3.0f);
+        long long mins = g_wr.total / 60000;
+        ctext(dl, R, 30 * S, cx, cy - 150 * S + rise(e0), W4(e0), "This year you listened to", W);
+        ctext(dl, g_bold, 130 * S, cx, cy - 100 * S, W4(std::min(1.f, ec * 3)), fmtNum((long long)(mins * ec)), W);
+        ctext(dl, g_bold, 34 * S, cx, cy + 50 * S + rise(e2), W4(e2), "minutes of music", W);
+        std::string more = mins >= 1440 ? "That's " + std::to_string(mins / 1440) + " full days, from " + fmtNum(g_wr.plays) + " plays."
+                                        : "That's " + std::to_string(mins / 60) + " hours, from " + fmtNum(g_wr.plays) + " plays.";
+        ctext(dl, R, 24 * S, cx, cy + 120 * S + rise(e3), W4(0.8f * e3), more, W);
+        break;
+    }
+    case WR_GENRE: {
+        std::string g = topGenre(g_wr);
+        float e0 = E(0.2f), e1 = E(0.9f, 0.9f), e2 = E(2.2f);
+        ctext(dl, R, 30 * S, cx, cy - 130 * S + rise(e0), W4(e0), "Your top genre was", W);
+        ctext(dl, g_bold, (70 + 30 * e1) * S, cx, cy - 70 * S + rise(e1), W4(e1), g.empty() ? "..." : g, W);
+        ctext(dl, R, 24 * S, cx, cy + 80 * S + rise(e2), W4(0.8f * e2), "across " + fmtNum(g_wr.arts.size()) + " artists and " + fmtNum(g_wr.songs.size()) + " different songs", W);
+        break;
+    }
+    case WR_ARTIST: {
+        auto& [name, ag] = g_wr.arts[0];
+        float e0 = E(0.2f), e1 = E(0.6f, 1.1f), e2 = E(1.5f), e3 = E(2.2f), r = 120 * S * (0.6f + 0.4f * e1);
+        ctext(dl, R, 28 * S, cx, cy - 250 * S + rise(e0), W4(e0), "Your #1 artist", W);
+        ImVec2 c{cx, cy - 60 * S};
+        glow(dl, c, r * 2.2f, a4, 0.5f * e1);
+        if (ImTextureID tx = tex(artistPic(name), 300)) dl->AddImageRounded(tx, c - ImVec2{r, r}, c + ImVec2{r, r}, {0, 0}, {1, 1}, W4(e1), r);
+        else dl->AddCircleFilled(c, r, W4(0.12f * e1), 64);
+        ctext(dl, g_bold, 60 * S, cx, cy + 80 * S + rise(e2), W4(e2), name, W);
+        ctext(dl, R, 24 * S, cx, cy + 160 * S + rise(e3), W4(0.8f * e3), fmtNum(ag.ms / 60000) + " minutes together · " + fmtNum(ag.plays) + " plays", W);
+        break;
+    }
+    case WR_ARTISTS: case WR_SONGS: {
+        bool songs = kind == WR_SONGS;
+        auto& v = songs ? g_wr.songs : g_wr.arts;
+        int m = std::min(5, (int)v.size());
+        float e0 = E(0.2f), rh = 84 * S, y0 = cy - rh * m / 2 + 20 * S, x0 = cx - W / 2;
+        ctext(dl, g_bold, 44 * S, cx, y0 - 90 * S + rise(e0), W4(e0), songs ? "Your top songs" : "Your top artists", W);
+        for (int i = 0; i < m; i++) {
+            float e = E(0.7f + 0.35f * i), dx = (1 - e) * -80 * S, y = y0 + rh * i;
+            ImVec2 q{x0 + dx, y};
+            char rk[4]; snprintf(rk, sizeof rk, "%d", i + 1);
+            dl->AddText(g_bold, 44 * S, q + ImVec2{0, 10 * S}, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, e}), rk);
+            float ps = 64 * S, tx = 60 * S + ps + 20 * S;
+            const Play& pl = v[i].second.last;
+            if (songs) coverAt(dl, pl.image, "", q + ImVec2{60 * S, 0}, ps, 10 * S);
+            else if (ImTextureID im = tex(artistPic(v[i].first), 96)) dl->AddImageRounded(im, q + ImVec2{60 * S, 0}, q + ImVec2{60 * S + ps, ps}, {0, 0}, {1, 1}, W4(e), ps / 2);
+            else dl->AddCircleFilled(q + ImVec2{60 * S + ps / 2, ps / 2}, ps / 2, W4(0.12f * e), 32);
+            textAt(dl, q + ImVec2{tx, songs ? 6 * S : 14 * S}, W - tx - 20 * S, W4(e), songs ? pl.title : v[i].first, g_bold, 28);
+            std::string sub = songs ? pl.artist + " · " + fmtNum(v[i].second.plays) + " plays" : fmtNum(v[i].second.ms / 60000) + " minutes";
+            textAt(dl, q + ImVec2{tx, songs ? 40 * S : 46 * S}, W - tx - 20 * S, W4(0.65f * e), sub);
+        }
+        break;
+    }
+    case WR_SONG: {
+        const Play& pl = g_wr.songs[0].second.last;
+        float e0 = E(0.2f), e1 = E(0.6f, 1.1f), e2 = E(1.5f), e3 = E(1.9f), e4 = E(2.5f), cs = 240 * S * (0.7f + 0.3f * e1);
+        ctext(dl, R, 28 * S, cx, cy - 270 * S + rise(e0), W4(e0), "Your song of the year", W);
+        ImVec2 c{cx, cy - 70 * S};
+        glow(dl, c, cs * 1.6f, a4, 0.5f * e1);
+        for (int i = 1; i <= 4; i++) dl->AddRectFilled(c - ImVec2{cs / 2, cs / 2 - i * 3 * S}, c + ImVec2{cs / 2, cs / 2 + i * 3 * S}, col(0, 0, 0, 0.08f * e1), 18 * S);
+        coverAt(dl, pl.image, "", c - ImVec2{cs / 2, cs / 2}, cs, 18 * S);
+        ctext(dl, g_bold, 48 * S, cx, cy + 75 * S + rise(e2), W4(e2), pl.title, W);
+        ctext(dl, R, 26 * S, cx, cy + 135 * S + rise(e3), W4(0.75f * e3), pl.artist, W);
+        ctext(dl, R, 22 * S, cx, cy + 185 * S + rise(e4), W4(0.7f * e4), "played " + fmtNum(g_wr.songs[0].second.plays) + " times this year", W);
+        break;
+    }
+    case WR_HABITS: {
+        float e0 = E(0.2f);
+        ctext(dl, g_bold, 44 * S, cx, cy - 210 * S + rise(e0), W4(e0), "How you listened", W);
+        char hr[16]; snprintf(hr, sizeof hr, "%dh - %dh", g_wr.topHour, (g_wr.topHour + 1) % 24);
+        std::string big[3] = {std::to_string(g_wr.streak) + (g_wr.streak > 1 ? " days" : " day"), dayName(g_wr.bestDay, "%B %d"), hr};
+        std::string small[3] = {"your longest streak in a row", "your biggest day: " + fmtNum(g_wr.bestMs / 60000) + " minutes", "your favorite time to listen"};
+        float cw = (W - 2 * 16 * S) / 3, ch = 170 * S, x0 = cx - W / 2, y = cy - 90 * S;
+        for (int i = 0; i < 3; i++) {
+            float e = E(0.8f + 0.45f * i);
+            ImVec2 q{x0 + (cw + 16 * S) * i, y + (1 - e) * 60 * S};
+            dl->AddRectFilled(q, q + ImVec2{cw, ch}, W4(0.10f * e), 20 * S);
+            dl->AddRect(q, q + ImVec2{cw, ch}, W4(0.15f * e), 20 * S);
+            textAt(dl, q + ImVec2{18 * S, 28 * S}, cw - 30 * S, W4(e), big[i], g_bold, 34);
+            textAt(dl, q + ImVec2{18 * S, ch - 50 * S}, cw - 30 * S, W4(0.7f * e), small[i]);
+        }
+        break;
+    }
+    case WR_DISCOVER: {
+        float e0 = E(0.2f), ec = E(0.7f, 1.6f), e2 = E(1.2f), e3 = E(2.4f);
+        ctext(dl, R, 30 * S, cx, cy - 150 * S + rise(e0), W4(e0), "This year you discovered", W);
+        ctext(dl, g_bold, 150 * S, cx, cy - 105 * S, W4(std::min(1.f, ec * 3)), fmtNum((long long)std::lround(g_wr.fresh * ec)), W);
+        ctext(dl, g_bold, 34 * S, cx, cy + 65 * S + rise(e2), W4(e2), g_wr.fresh > 1 ? "new artists" : "new artist", W);
+        ctext(dl, R, 22 * S, cx, cy + 125 * S + rise(e3), W4(0.75f * e3), "Keep exploring!", W);
+        break;
+    }
+    case WR_SUMMARY: {
+        float e0 = E(0.1f, 0.8f), cw = std::min(W, 640 * S), chh = 400 * S;
+        ImVec2 q{cx - cw / 2, cy - chh / 2 - 40 * S + (1 - e0) * 50 * S};
+        dl->AddRectFilled(q, q + ImVec2{cw, chh}, col(0, 0, 0, 0.35f * e0), 26 * S);
+        dl->AddRect(q, q + ImVec2{cw, chh}, W4(0.18f * e0), 26 * S);
+        dl->AddText(g_bold, 18 * S, q + ImVec2{28 * S, 24 * S}, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, e0}), ("GLASS WRAPPED " + g_wrYear).c_str());
+        float colW = (cw - 28 * S * 3) / 2;
+        for (int c = 0; c < 2; c++) {
+            bool songs = c == 1;
+            auto& v = songs ? g_wr.songs : g_wr.arts;
+            ImVec2 o = q + ImVec2{28 * S + (colW + 28 * S) * c, 64 * S};
+            dl->AddText(R, 15 * S, o, W4(0.6f * e0), songs ? "Top songs" : "Top artists");
+            for (int i = 0; i < std::min(5, (int)v.size()); i++) {
+                float e = E(0.4f + 0.12f * (i + c * 5), 0.4f);
+                std::string line = std::to_string(i + 1) + "  " + (songs ? v[i].second.last.title : v[i].first);
+                textAt(dl, o + ImVec2{0, 26 * S + 32 * S * i}, colW, W4(e), line, g_bold, 19);
+            }
+        }
+        std::string g = topGenre(g_wr);
+        const std::string vals[2] = {fmtNum(g_wr.total / 60000), g.empty() ? "..." : g};
+        const char* labs[2] = {"minutes listened", "top genre"};
+        for (int i = 0; i < 2; i++) {
+            ImVec2 o = q + ImVec2{28 * S + (colW + 28 * S) * i, chh - 110 * S};
+            float e = E(1.4f + 0.2f * i);
+            dl->AddText(R, 15 * S, o, W4(0.6f * e), labs[i]);
+            textAt(dl, o + ImVec2{0, 24 * S}, colW, W4(e), vals[i], g_bold, 34);
+        }
+        // actions
+        float e = E(1.8f);
+        if (e > 0.5f) {
+            float bw = 230 * S, bh = 44 * S, gx = 14 * S;
+            ImGui::SetCursorScreenPos({cx - bw - gx / 2, q.y + chh + 26 * S});
+            ImGui::PushStyleColor(ImGuiCol_Button, a4); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0, 0, 0, 1});
+            if (ImGui::Button("Play my top songs", {bw, bh})) {
+                List l{"stats:wrapped", "Wrapped " + g_wrYear};
+                for (size_t i = 0; i < std::min<size_t>(30, g_wr.songs.size()); i++) { const Play& x = g_wr.songs[i].second.last; l.tracks.push_back(Track{x.uri, x.title, x.artist, "", x.image, 0}); }
+                l.hidden = l.loaded = l.requested = true;
+                if (List* old = findList(l.uri)) *old = std::move(l); else g_lists.push_back(std::move(l));
+                play("stats:wrapped", 0);
+                close = true;
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::SameLine(0, gx);
+            if (ImGui::Button("Save as a playlist", {bw, bh})) { savePlaylist("Wrapped " + g_wrYear, g_wr); close = true; }
+        }
+        break;
+    }
+    }
+    ImGui::End();
+    if (close) { g_wrapped = false; return; }
+    if (go) { int to = std::clamp(g_wrAt + go, 0, n - 1); if (to != g_wrAt || go < 0) { g_wrAt = to; g_wrT = now(); wrSound(); } }
+}
+
 static void drawUI() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     applyExtras();
     applyTrackCovers();
+    if (!g_radioArtists.empty()) { g_pendingPlay = makeRadio("", g_radioArtists, ""); g_radioArtists.clear(); }
     if (!g_radioFrom.title.empty()) { g_pendingPlay = makeRadio(g_radioFrom.title, firstArtist(g_radioFrom.artist), ""); g_radioFrom = {}; }  // lancée dès qu'elle est prête
     if (!g_pendingPlay.empty()) {
         static std::string waitFor; static double since = 0;
@@ -5964,6 +6437,7 @@ static void drawUI() {
         dialogs();
     }
     ImGui::End();
+    if (g_wrapped && !g_mini) wrappedView(vp);
 
     if (!ImGui::GetIO().WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) togglePlay();

@@ -761,6 +761,23 @@ static void smtcUpdate(const std::string& title, const std::string& artist, cons
 }
 
 // Notification Windows « nouveau titre » : silencieuse, remplace la précédente au lieu de s'empiler.
+// Logo de Glass en PNG sur le disque (les notifications ne lisent que des fichiers) : tiré de l'icône de l'exe, une fois.
+static fs::path logoPng() {
+    fs::path f = g_dir / "glass-logo.png";
+    if (fs::exists(f)) return f;
+    IWICImagingFactory* wic = nullptr; IWICBitmap* bmp = nullptr; IWICStream* st = nullptr; IWICBitmapEncoder* enc = nullptr; IWICBitmapFrameEncode* fr = nullptr;
+    HICON hi = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 256, 256, 0);
+    bool ok = hi && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))
+        && SUCCEEDED(wic->CreateBitmapFromHICON(hi, &bmp)) && SUCCEEDED(wic->CreateStream(&st))
+        && SUCCEEDED(st->InitializeFromFilename(f.c_str(), GENERIC_WRITE)) && SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc))
+        && SUCCEEDED(enc->Initialize(st, WICBitmapEncoderNoCache)) && SUCCEEDED(enc->CreateNewFrame(&fr, nullptr)) && SUCCEEDED(fr->Initialize(nullptr))
+        && SUCCEEDED(fr->WriteSource(bmp, nullptr)) && SUCCEEDED(fr->Commit()) && SUCCEEDED(enc->Commit());
+    for (IUnknown* u : std::initializer_list<IUnknown*>{fr, enc, st, bmp, wic}) if (u) u->Release();
+    if (hi) DestroyIcon(hi);
+    if (!ok) { std::error_code ec; fs::remove(f, ec); return {}; }
+    return f;
+}
+
 void plat::notify(const std::string& title, const std::string& text, const std::string& image) {
     if (GetForegroundWindow() == g_hwnd) return;  // tu regardes déjà Glass
     std::thread([=] {
@@ -773,6 +790,8 @@ void plat::notify(const std::string& title, const std::string& text, const std::
                 HKEY k;
                 if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\AppUserModelId\\Glass.Player", 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr)) return false;
                 RegSetValueExW(k, L"DisplayName", 0, REG_SZ, (const BYTE*)L"Glass", sizeof L"Glass");
+                std::wstring icon = logoPng().wstring();  // logo à côté de « Glass » en haut de la notification
+                if (!icon.empty()) RegSetValueExW(k, L"IconUri", 0, REG_SZ, (const BYTE*)icon.c_str(), (DWORD)((icon.size() + 1) * sizeof(wchar_t)));
                 RegCloseKey(k);
                 return true;
             }();
@@ -783,6 +802,7 @@ void plat::notify(const std::string& title, const std::string& text, const std::
                 std::string bytes = plat::httpGet(image);
                 if (!bytes.empty()) { cover = g_dir / ("notify-cover" + std::to_string(n++ % 3) + ".jpg"); std::ofstream(cover, std::ios::binary) << bytes; }
             }
+            if (cover.empty()) cover = logoPng();  // pas de pochette : le logo à la place
             XmlDocument doc;
             doc.LoadXml(L"<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual><audio silent=\"true\"/></toast>");
             auto texts = doc.GetElementsByTagName(L"text");
