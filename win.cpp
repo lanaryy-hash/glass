@@ -24,6 +24,8 @@
 #include <propkey.h>
 #include <shlobj.h>
 #include <knownfolders.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 #include <vector>
 namespace Gdiplus { using std::min; using std::max; }  // gdiplus.h en a besoin (NOMINMAX)
 #include <gdiplus.h>
@@ -385,8 +387,8 @@ struct Notify : IMFMediaEngineNotify {  // fin de piste / erreur : on réveille 
 // Masqué, un lecteur web ne joue rien (il reste « loading ») : il doit être affiché.
 // On l'affiche donc dans une petite fenêtre hors de l'écran, absente de la barre des tâches et d'Alt+Tab ;
 // pour se connecter à un compte, la même fenêtre vient au centre de l'écran.
-struct Web { ICoreWebView2Controller* c = nullptr; ICoreWebView2* wv = nullptr; HWND host = nullptr; bool on = false; };
-static Web g_webs[3];  // 0 Spotify, 1 Apple Music, 2 connexion SoundCloud
+struct Web { ICoreWebView2Controller* c = nullptr; ICoreWebView2* wv = nullptr; HWND host = nullptr; bool on = false, shown = false; };
+static Web g_webs[4];  // 0 Spotify, 1 Apple Music, 2 connexion SoundCloud, 3 lecteur web Spotify (Free)
 
 static void fitWeb(int id) {
     RECT r; GetClientRect(g_webs[id].host, &r);
@@ -401,6 +403,9 @@ static LRESULT WINAPI webProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void plat::webShow(int id, bool show) {
+    g_webs[id].shown = show;
+    // lecteur web Spotify (3) : rien n'est dessiné tant qu'il est caché (le son continue), gros gain de processeur
+    if (id == 3 && g_webs[id].c) g_webs[id].c->put_IsVisible(show);
     HWND h = g_webs[id].host;
     if (!h) return;
     if (show) {
@@ -465,8 +470,22 @@ void plat::webStart(int id, const std::string& html, const std::string& url, con
                     if (FAILED(hr) || !c || !w.on) return S_OK;
                     w.c = c; w.c->AddRef();
                     fitWeb(id);
-                    w.c->put_IsVisible(TRUE);
+                    w.c->put_IsVisible(id != 3 || w.shown);
                     w.c->get_CoreWebView2(&w.wv);
+                    if (id == 3) {  // lecteur web Spotify caché : pas d'images ni de polices à télécharger (sauf fenêtre de connexion ouverte)
+                        w.wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE);
+                        w.wv->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT);
+                        EventRegistrationToken rt;
+                        w.wv->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
+                            [](ICoreWebView2* sender, ICoreWebView2WebResourceRequestedEventArgs* a) -> HRESULT {
+                                if (g_webs[3].shown) return S_OK;
+                                ICoreWebView2_2* v2; ICoreWebView2Environment* env = nullptr; ICoreWebView2WebResourceResponse* resp = nullptr;
+                                if (SUCCEEDED(sender->QueryInterface(IID_PPV_ARGS(&v2)))) { v2->get_Environment(&env); v2->Release(); }
+                                if (env && SUCCEEDED(env->CreateWebResourceResponse(nullptr, 204, L"No Content", L"", &resp))) { a->put_Response(resp); resp->Release(); }
+                                if (env) env->Release();
+                                return S_OK;
+                            }).Get(), &rt);
+                    }
                     ICoreWebView2_19* wv19;  // lecteur toujours caché : WebView2 libère tout ce qu'il peut (le son continue)
                     if (SUCCEEDED(w.wv->QueryInterface(IID_PPV_ARGS(&wv19)))) {
                         wv19->put_MemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
@@ -1339,4 +1358,111 @@ bool plat::shareCard(const ShareCard& c, std::string& savedTo) {
         CloseClipboard();
     }
     return saved || copied;
+}
+
+// ---------- le son qui sort du PC (WASAPI en boucle) : spectre en 16 bandes pour les fonds ASCII ----------
+// Marche avec toutes les sources (Spotify, YouTube, fichiers...). La capture ne tourne que si quelqu'un a demandé le spectre il y a moins de 2 s.
+namespace {
+std::mutex g_specMx;
+float g_spec[16];
+std::atomic<int64_t> g_specWant{0}, g_specLive{0};
+std::atomic<bool> g_specThread{false};
+int64_t msNow() { return (int64_t)GetTickCount64(); }
+void fft(std::vector<float>& re, std::vector<float>& im) {
+    size_t n = re.size();
+    for (size_t i = 1, j = 0; i < n; i++) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        float ang = -6.2831853f / len, wr = cosf(ang), wi = sinf(ang);
+        for (size_t i = 0; i < n; i += len) {
+            float cr = 1, ci = 0;
+            for (size_t k = 0; k < len / 2; k++) {
+                float ur = re[i + k], ui = im[i + k], vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci, vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+                re[i + k] = ur + vr; im[i + k] = ui + vi; re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+                float nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+            }
+        }
+    }
+}
+void loopback() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const int N = 1024;
+    std::vector<float> ring;
+    float peak = 0.05f, smooth[16] = {};
+    while (true) {
+        if (msNow() - g_specWant > 2000) { Sleep(200); continue; }  // personne ne regarde : on ne capture pas
+        IMMDeviceEnumerator* en = nullptr; IMMDevice* dev = nullptr; IAudioClient* ac = nullptr; IAudioCaptureClient* cc = nullptr; WAVEFORMATEX* wf = nullptr;
+        bool ok = SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))
+               && SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &dev))
+               && SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&ac))
+               && SUCCEEDED(ac->GetMixFormat(&wf))
+               && SUCCEEDED(ac->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, 200000, 0, wf, nullptr))
+               && SUCCEEDED(ac->GetService(IID_PPV_ARGS(&cc)))
+               && SUCCEEDED(ac->Start());
+        if (ok) {
+            bool isFloat = wf->wBitsPerSample == 32;  // format de mixage : flottant 32 bits presque toujours
+            int ch = std::max<int>(1, wf->nChannels);
+            float sr = (float)wf->nSamplesPerSec;
+            while (msNow() - g_specWant < 2000) {
+                Sleep(16);
+                UINT32 n = 0;
+                bool err = false;
+                while (true) {
+                    HRESULT hr = cc->GetNextPacketSize(&n);
+                    if (FAILED(hr)) { err = true; break; }  // casque débranché, autre sortie : on rouvre
+                    if (!n) break;
+                    BYTE* data; UINT32 frames; DWORD flags;
+                    if (FAILED(cc->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) { err = true; break; }
+                    for (UINT32 f = 0; f < frames; f++) {
+                        float m = 0;
+                        if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT))
+                            for (int c = 0; c < ch; c++) m += isFloat ? ((float*)data)[f * ch + c] : ((int16_t*)data)[f * ch + c] / 32768.f;
+                        ring.push_back(m / ch);
+                    }
+                    cc->ReleaseBuffer(frames);
+                }
+                if (err) break;
+                if (ring.size() > (size_t)N * 4) ring.erase(ring.begin(), ring.end() - N);
+                if (ring.size() < (size_t)N) continue;
+                std::vector<float> re(ring.end() - N, ring.end()), im(N, 0.f);
+                float energy = 0;
+                for (int i = 0; i < N; i++) { re[i] *= 0.5f - 0.5f * cosf(6.2831853f * i / (N - 1)); energy += re[i] * re[i]; }
+                fft(re, im);
+                float out[16];
+                for (int b = 0; b < 16; b++) {  // bandes de 40 Hz à 16 kHz, en échelle logarithmique
+                    float f0 = 40 * powf(400.f, b / 16.f), f1 = 40 * powf(400.f, (b + 1) / 16.f);
+                    int k0 = std::max(1, (int)(f0 * N / sr)), k1 = std::max(k0 + 1, (int)(f1 * N / sr));
+                    float m = 0;
+                    for (int k = k0; k < k1 && k < N / 2; k++) m = std::max(m, sqrtf(re[k] * re[k] + im[k] * im[k]));
+                    out[b] = log10f(1 + m * 4);
+                }
+                float mx = *std::max_element(out, out + 16);
+                peak = std::max(mx, peak * 0.997f);  // gain automatique : le plus fort récent = 1
+                for (int b = 0; b < 16; b++) {
+                    float v = std::clamp(out[b] / std::max(peak, 0.05f), 0.f, 1.f);
+                    smooth[b] = v > smooth[b] ? v : smooth[b] * 0.82f;  // monte vite, retombe doucement
+                }
+                if (energy > 1e-6f) g_specLive = msNow();
+                std::lock_guard lk(g_specMx);
+                memcpy(g_spec, smooth, sizeof g_spec);
+            }
+            ac->Stop();
+        }
+        if (cc) cc->Release(); if (ac) ac->Release(); if (wf) CoTaskMemFree(wf); if (dev) dev->Release(); if (en) en->Release();
+        ring.clear();
+        Sleep(ok ? 300 : 2000);
+    }
+}
+}
+
+bool plat::audioSpectrum(float* bands, int n) {
+    g_specWant = msNow();
+    if (!g_specThread.exchange(true)) std::thread(loopback).detach();
+    std::lock_guard lk(g_specMx);
+    for (int i = 0; i < n; i++) bands[i] = g_spec[std::min(i, 15)];
+    return msNow() - g_specLive < 600;
 }

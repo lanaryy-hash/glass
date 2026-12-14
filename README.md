@@ -16,7 +16,7 @@ Installed copies update themselves: an **Update available** button appears in th
 
 | Source | Sound |
 | --- | --- |
-| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). Connect once in Settings > Playback: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
+| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). With **Spotify Free**, sign in once (Settings > Playback): Glass plays through Spotify's own web player, hidden (Spotify's ads play as usual); until then the sound comes from YouTube. Connect once in Settings > Playback: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
 | Apple Music | The official music.apple.com player, hidden inside Glass (subscription needed for full songs). Without an account, paste a playlist or album link: the sound then comes from YouTube. |
 | SoundCloud | Directly from SoundCloud (no account; Go+ tracks only give the 30 s preview). |
 | YouTube / YouTube Music | Playlists, videos, albums and channels, through [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed automatically). |
@@ -36,9 +36,10 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Stats and Wrapped** — top artists, songs, genre, listening streak, biggest day, new artists, listening hours. *Your Wrapped*: a full-screen animated story of your year, with your songs playing along.
 - **Share cards** — right-click a song > *Share card*, or *Share* at the end of the Wrapped: an image in your theme colors, copied to the clipboard and saved in Pictures/Glass.
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
+- **Lyrics animations** — the sung line can be a karaoke fill, a typewriter, a wave, a glitch, neon or letters rising into place (Settings > Lyrics).
 - **Mini player** (Ctrl+M) — blurred cover background, karaoke lyrics, mouse wheel for volume.
-- **Themes** — 18 built-in themes (including Evangelion and Code Geass with real wallpapers), animated backgrounds and particles, neon glow, accent color from the cover. Save your own themes and share them as `.glasstheme` files.
-- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 20 animated styles by theme — Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (Equalizer, DNA, the spinning Donut, Plasma). Pick the characters (ASCII, Katakana, Binary, Blocks), the color, size, speed and intensity. Shown behind the lyrics in full screen.
+- **Themes** — 18 built-in themes (including Evangelion and Code Geass with real wallpapers), animated backgrounds and particles, neon glow, accent color from the cover. Save your own themes and share them as `.glasstheme` files, or publish them in the **community gallery** (Settings > Themes > Community themes / Share my theme).
+- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 21 animated styles by theme — Music (Cover: your song's cover drawn in characters, Equalizer), Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (DNA, the spinning Donut, Plasma). On Windows they react to the music your PC plays (pulse on the bass, faster when it's loud; the Equalizer shows the real spectrum). Pick the characters (ASCII, Katakana, Binary, Blocks), the color, size, speed and intensity. Shown behind the lyrics in full screen.
 - **Covers** — right-click a song or playlist > *Change cover*, with a search on [COV](https://covers.musichoarders.xyz).
 - **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
 - **Discord** — "Listening to" status on your profile.

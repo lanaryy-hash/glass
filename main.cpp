@@ -58,6 +58,9 @@ struct Settings {
     bool notify = true;                          // notification au changement de titre, quand Glass n'est pas devant
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
+    bool spWeb = false;                          // Spotify : lecteur web caché même avec Premium (comme un compte Free)
+    int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
+    bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
     int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso)
     float asciiSize = 1, asciiSpeed = 1, asciiAlpha = 1, asciiCustom[3] = {1, 1, 1};
     int seenVersion = 0;                         // dernière version dont les nouveautés ont été montrées
@@ -120,7 +123,10 @@ static std::set<std::string> g_inflight;
 static double g_sleepAt = 0;            // minuterie
 static bool g_sleepEnd = false;         // minuterie « à la fin du titre »
 // lecteurs officiels dans des pages web invisibles : Spotify (Web Playback SDK) et Apple Music (music.apple.com)
+static void stopWebView();
+static bool g_spFree = false;  // compte Spotify Free : bibliothèque de Spotify, son de YouTube (le lecteur officiel demande Premium)
 static bool g_webOk = false, g_sp = false, g_wvStarted = false, g_sdkReady = false, g_spPaused = true, g_spEnded = false;
+static bool g_spWeb = false, g_swStarted = false, g_swAuth = false, g_swLogin = false, g_swHint = false;  // Spotify Free : lecteur web caché (lancé, connecté, fenêtre de connexion)
 static bool g_spApple = false;                                                      // le lecteur officiel en cours est celui d'Apple
 static bool g_amStarted = false, g_amReady = false, g_amAuth = false, g_amLogin = false;  // Apple Music : page lancée, prête, connectée, fenêtre de connexion
 static std::string g_scToken, g_scUser;  // session de ton compte SoundCloud (vide = pas connecté), nom affiché
@@ -217,7 +223,7 @@ static void saveSettings() {
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
-              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"stopAtEnd", s.stopAtEnd},
+              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify},
@@ -237,7 +243,8 @@ static void loadSettings() {
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
-    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("stopAtEnd", s.stopAtEnd);
+    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("asciiReact", s.asciiReact);
+    s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
     get("notify", s.notify);
     if (j.contains("eq") && j["eq"].is_array() && j["eq"].size() == 10)
@@ -1024,7 +1031,15 @@ static void onEngine(const std::string& line) try {
     } else if (ev == "get") {
         std::string id = jstr(j, "id");
         json d = j.contains("data") ? j["data"] : json();  // copie : les champs absents deviennent null au lieu de planter
-        if (id == "artists:" + g_searchSent && d.is_object()) {
+        if (id == "me:product") {
+            std::string prod = d.is_object() ? jstr(d, "product") : "";
+            bool was = g_spFree;
+            g_spFree = !prod.empty() && prod != "premium";
+            if (g_spFree && !was) {
+                g_status = "Spotify Free: your library comes from Spotify, the sound from YouTube";
+                if (g_wvStarted) stopWebView();  // le lecteur officiel ne marche qu'avec Premium : on libère sa mémoire
+            }
+        } else if (id == "artists:" + g_searchSent && d.is_object()) {
             g_artists.clear();
             for (auto& a : d["artists"]["items"]) g_artists.push_back({"artist:sp:" + jstr(a, "id"), jstr(a, "name"), spImage(a["images"])});
         } else if (id.rfind("top:", 0) == 0) {  // une page de la recherche « artist:nom »
@@ -1059,6 +1074,7 @@ static void onEngine(const std::string& line) try {
             std::none_of(g_search.tracks.begin(), g_search.tracks.end(), [&](const Track& y) { return y.uri == x.uri; })) g_search.tracks.push_back(x);
     } else if (ev == "web") {
         g_webOk = j.value("ok", false);
+        if (g_webOk) send({{"cmd", "get"}, {"id", "me:product"}, {"path", "/v1/me"}});  // Premium ou Free ?
         for (auto& l : g_lists)  // radios et mix chargés avant la connexion : on les retrouve sur Spotify maintenant
             if (l.loaded && (l.uri.rfind("radio:", 0) == 0 || l.uri.rfind("mix:", 0) == 0)) spMatch(l.uri);
         if (j.contains("msg")) g_status = jstr(j, "msg");
@@ -1765,7 +1781,9 @@ static void listenLyrics(const Track& t, std::vector<LyricLine> ref, bool ai, bo
 // ---------- lecture (appelé avec g_mx verrouillé) ----------
 static void wvPost(const json& j) { g_wvOut.push_back({0, j.dump()}); wake(); }  // page Spotify
 static void amPost(const json& j) { g_wvOut.push_back({1, j.dump()}); wake(); }  // page Apple Music
-static void webCmd(const json& j) { if (g_spApple) amPost(j); else wvPost(j); }  // lecteur officiel en cours
+static bool spWebMode() { return g_spFree || g_set.spWeb; }  // Spotify joué par le lecteur web (Free, ou choisi)
+static void swPost(const json& j) { g_wvOut.push_back({3, j.dump()}); wake(); }  // lecteur web de Spotify (Free)
+static void webCmd(const json& j) { if (g_spWeb) swPost(j); else if (g_spApple) amPost(j); else wvPost(j); }  // lecteur officiel en cours
 
 static void audioPlay(const std::string& src) {  // fichier (chemin UTF-8)
     plat::audioPlay(src);
@@ -1881,13 +1899,16 @@ static void startTrack(const Track& t) {
     addRecent(t);
     if (t.local) { stopSp(); audioPlay(t.uri); return; }
     bool spotify = t.uri.rfind("spotify:", 0) == 0, apple = t.uri.rfind("apple:song:", 0) == 0;
-    bool ready = spotify ? g_sdkReady : apple && g_amReady && g_amAuth && !g_amPreview;
+    bool ready = spotify ? (spWebMode() ? g_swAuth : g_sdkReady) : apple && g_amReady && g_amAuth && !g_amPreview;
+    if (spotify && spWebMode() && !g_swAuth && !g_swHint && g_set.source != 2) { g_swHint = true; g_status = "Spotify Free: sign in once in Settings > Playback for the real Spotify sound (YouTube meanwhile)"; }
     if ((spotify || apple) && g_set.source != 2 && ready) {  // lecteur officiel : la vraie version (abonnement)
         plat::audioPause();
-        if (g_sp && g_spApple != apple) stopSp();  // on change de lecteur
-        g_sp = true; g_spApple = apple; g_loading = true; g_spPaused = false;
+        bool web = spotify && spWebMode();
+        if (g_sp && (g_spApple != apple || g_spWeb != web)) stopSp();  // on change de lecteur
+        g_sp = true; g_spApple = apple; g_spWeb = web; g_loading = true; g_spPaused = false;
         g_spPos = 0; g_spDur = t.ms; g_spT = now();
         if (apple) amPost({{"cmd", "play"}, {"id", t.uri.substr(11)}});
+        else if (web) swPost({{"cmd", "play"}, {"id", t.uri.substr(t.uri.rfind(':') + 1)}});
         else {
             wvPost({{"cmd", "expect"}, {"uri", t.uri}});
             send({{"cmd", "api"}, {"id", "play"}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {t.uri}}}}});
@@ -1897,6 +1918,7 @@ static void startTrack(const Track& t) {
     if ((spotify || apple) && g_set.source == 1) {  // officiel uniquement
         stopSp(); plat::audioPause(); g_failed = true;
         g_status = apple ? "Official only: connect Apple Music in Settings"
+                 : g_spFree ? "Spotify Free can't play inside other apps: choose Auto in Settings > Playback"
                  : g_webOk ? "Spotify player not ready yet..." : "Official only: connect the Spotify player in Settings";
         return;
     }
@@ -2106,7 +2128,8 @@ static void togglePlay() {
 static void seekMs(double ms) {
     if (g_sp) {
         g_spPos = ms; g_spT = now();
-        if (g_spApple) amPost({{"cmd", "seek"}, {"ms", ms}});
+        if (g_spWeb) swPost({{"cmd", "seek"}, {"ms", ms}});
+        else if (g_spApple) amPost({{"cmd", "seek"}, {"ms", ms}});
         else  // seek() du SDK Spotify est ignoré une fois la lecture lancée : on passe par la Web API
             send({{"cmd", "api"}, {"method", "PUT"}, {"path", "/v1/me/player/seek?position_ms=" + std::to_string((int)ms) + "&device_id=" + g_sdkDevice}});
     }
@@ -2124,6 +2147,7 @@ static void setVolume() {
     json v = {{"cmd", "volume"}, {"v", std::max(g_set.vol * g_set.vol, 0.0001f)}};  // le SDK Spotify ignore 0
     if (g_wvStarted) wvPost(v);
     if (g_amStarted) amPost(v);
+    if (g_swStarted) swPost(v);
 }
 
 // Fondu enchaîné : près de la fin d'un titre joué par Glass, le suivant démarre pendant que celui-ci s'éteint.
@@ -2376,7 +2400,7 @@ static void webState(const json& j) {
 
 static void onPlayer(const json& j) {  // messages de la page Spotify (g_mx tenu)
     std::string t = jstr(j, "t");
-    bool mine = g_sp && !g_spApple;
+    bool mine = g_sp && !g_spApple && !g_spWeb;
     if (t == "token") send({{"cmd", "token"}});
     else if (t == "ready") { g_sdkDevice = jstr(j, "id"); g_sdkReady = true; setVolume(); webEq(); }
     else if (t == "notready") g_sdkReady = false;
@@ -2437,7 +2461,106 @@ static void onApple(const json& j) {  // messages de la page Apple Music (g_mx t
     }
 }
 
-static void stopWebView() { plat::webStop(0); g_wvStarted = g_sdkReady = false; if (!g_spApple) g_sp = false; }
+
+// Spotify Free : le vrai lecteur web (open.spotify.com), caché, piloté comme si on cliquait. Les pubs de Spotify passent normalement.
+// Fragile par nature : si Spotify change son site, les sélecteurs ci-dessous sont à mettre à jour.
+static const char* kSpWebJs = R"JS((() => {
+  if (window.top !== window || window.__glass) return;
+  window.__glass = true;
+  const wv = window.chrome && chrome.webview ? chrome.webview : {
+    postMessage: m => webkit.messageHandlers.glass.postMessage(JSON.stringify(m)),
+    addEventListener: (_, f) => { window.glassIn = d => f({data: d}); }
+  };
+  const post = m => wv.postMessage(m);
+  let media = null, vol = 1, expect = '', started = false, auth = null, tries = 0;
+  const op = HTMLMediaElement.prototype.play;  // l'élément audio de Spotify : position, durée, volume
+  HTMLMediaElement.prototype.play = function () { media = this; try { this.volume = vol; } catch (e) {} return op.apply(this, arguments); };
+  const $ = s => document.querySelector(s);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const calm = () => {  // page cachée : pas d'animations ni de transitions (moins de processeur)
+    if (document.getElementById('glass-calm') || !document.head) return;
+    const st = document.createElement('style');
+    st.id = 'glass-calm';
+    st.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}';
+    document.head.appendChild(st);
+  };
+  document.addEventListener('DOMContentLoaded', calm);
+  const nowId = () => {
+    const a = $('[data-testid="now-playing-widget"] a[href*="/track/"]') || $('[data-testid="context-item-info-title"] a[href*="/track/"]');
+    const m = a && (a.getAttribute('href') || '').match(/track\/([A-Za-z0-9]+)/);
+    return m ? m[1] : '';
+  };
+  const playing = () => media && !media.paused;
+  const ppBtn = () => $('[data-testid="control-button-playpause"]');
+  const play = async id => {
+    expect = id; started = false;
+    if (location.pathname !== '/track/' + id) { history.pushState({}, '', '/track/' + id); dispatchEvent(new PopStateEvent('popstate', {state: {}})); }
+    let btn = null;
+    for (let t = 0; t < 12000 && !btn; t += 200) { await sleep(200); if (location.pathname === '/track/' + id) btn = $('[data-testid="action-bar-row"] [data-testid="play-button"]'); }
+    if (!btn) { post({t: 'error', cmd: 'play', msg: 'the song page did not load'}); return; }
+    await sleep(500);
+    if (expect !== id) return;
+    if (nowId() === id && playing()) return;
+    btn.click();
+  };
+  const seek = ms => {
+    const inp = $('[data-testid="playback-progressbar"] input[type="range"]');
+    if (inp && media && media.duration > 0) {
+      const min = +inp.min || 0, max = +inp.max || 0;
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      set.call(inp, String(min + (max - min) * Math.min(1, ms / 1000 / media.duration)));
+      inp.dispatchEvent(new Event('input', {bubbles: true})); inp.dispatchEvent(new Event('change', {bubbles: true}));
+    } else if (media) media.currentTime = ms / 1000;
+  };
+  wv.addEventListener('message', async e => {
+    const m = e.data;
+    if (!m) return;
+    try {
+      if (m.cmd === 'play') { tries = 0; await play(m.id); }
+      else if (m.cmd === 'toggle') { const b = ppBtn(); if (b) b.click(); else if (media) media.paused ? media.play() : media.pause(); }
+      else if (m.cmd === 'pause' || m.cmd === 'stop') { if (m.cmd === 'stop') expect = ''; if (playing()) { const b = ppBtn(); if (b) b.click(); else media.pause(); } }
+      else if (m.cmd === 'seek') seek(m.ms);
+      else if (m.cmd === 'volume') { vol = m.v; if (media) media.volume = vol; }
+    } catch (err) { post({t: 'error', cmd: m.cmd, msg: String((err && err.message) || err)}); }
+  });
+  setInterval(() => {
+    calm();
+    const out = !!$('[data-testid="login-button"]'), inside = !!($('[data-testid="now-playing-bar"]') || $('[data-testid="user-widget-link"]'));
+    const ok = !out && inside;
+    if ((out || inside) && ok !== auth) { auth = ok; post({t: 'auth', ok}); }
+    if (media && Math.abs(media.volume - vol) > 0.01) try { media.volume = vol; } catch (e) {}
+    if (!expect) return;
+    const cur = nowId();
+    if (cur === expect && media) {
+      started = true;
+      const dur = isFinite(media.duration) ? media.duration : 0;
+      post({t: 'state', paused: media.paused, pos: media.currentTime * 1000, dur: dur * 1000});
+      if (dur > 0 && media.currentTime >= dur - 0.7) { expect = ''; post({t: 'ended'}); }
+    } else if (playing() && !cur) post({t: 'ad'});  // une pub joue : on attend
+    else if (started && cur && cur !== expect) {  // Spotify est passé au titre suivant tout seul : le nôtre est fini
+      expect = ''; const b = ppBtn(); if (b && playing()) b.click();
+      post({t: 'ended'});
+    } else if (!started && cur && cur !== expect && playing() && tries < 2) { tries++; play(expect); }  // mauvais titre lancé : on réessaie
+  }, 500);
+})();)JS";
+
+static void stopWebView() { plat::webStop(0); g_wvStarted = g_sdkReady = false; if (!g_spApple && !g_spWeb) g_sp = false; }
+static void onSpWeb(const json& j) {  // messages du lecteur web Spotify (Free, g_mx tenu)
+    std::string t = jstr(j, "t");
+    bool mine = g_sp && g_spWeb;
+    if (t == "auth") {
+        g_swAuth = j.value("ok", false);
+        if (g_swAuth && g_swLogin) { plat::webShow(3, false); g_swLogin = false; g_status = "Spotify connected: real Spotify sound (with Spotify's ads)"; }
+    } else if (t == "hidden") g_swLogin = false;
+    else if (t == "ad" && mine) { g_status = "Spotify ad... your song comes right after"; g_spT = now(); }
+    else if (t == "ended" && mine) g_spEnded = true;
+    else if (t == "state" && mine) { if (g_status.rfind("Spotify ad", 0) == 0) g_status.clear(); webState(j); }
+    else if (t == "error" && mine && jstr(j, "cmd") == "play") {
+        g_status = "Spotify web player: " + jstr(j, "msg");
+        g_sp = g_spWeb = false; g_loading = false;
+        if (g_set.source == 0 && g_has) ytPlay(g_cur); else g_failed = true;
+    }
+}
 static void startWebView() { g_wvStarted = true; plat::webStart(0, kPlayerHtml, "", kWebEq, g_set.vol * g_set.vol); }  // thread de la fenêtre
 static void stopApple() {
     plat::webStop(1);
@@ -3305,8 +3428,24 @@ static ImVec4 hsv(float h, float s, float v) { ImVec4 c{0, 0, 0, 1}; ImGui::Colo
 static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14) {  // px : taille des caractères (aperçus : plus petits)  // kind : 0 nébuleuse, 1 étoiles, 2 pluie, 3 plasma
     static const char ramp[] = " .`:-=+*#%@";
     const int nr = (int)sizeof ramp - 2;
-    float t = g_set.animations ? (float)ImGui::GetTime() * g_set.asciiSpeed : 0;
-    if (g_set.animations && g_set.asciiSpeed > 0) g_animBg = true;
+    // le son du PC : une fois par image. Le temps avance plus vite quand la musique est forte, tout pulse sur les basses.
+    static float spec[16];
+    static bool live = false;
+    static int specFrame = -1;
+    static double tAcc = 0, tLast = 0;
+    if (specFrame != ImGui::GetFrameCount()) {
+        specFrame = ImGui::GetFrameCount();
+        live = g_set.asciiReact && plat::audioSpectrum(spec, 16);
+        if (!live) for (float& v : spec) v *= 0.9f;
+        double now = ImGui::GetTime(), dt = std::clamp(now - tLast, 0.0, 0.1);
+        tLast = now;
+        float energy = 0;
+        for (float v : spec) energy += v / 16;
+        tAcc += dt * g_set.asciiSpeed * (1 + energy * 1.5f);
+    }
+    float bass = (spec[0] + spec[1] + spec[2] + spec[3]) / 4;
+    float t = g_set.animations ? (float)tAcc : 0;
+    if (g_set.animations && (g_set.asciiSpeed > 0 || live)) g_animBg = true;
     ImFont* f = ImGui::GetFont();
     float sz = px * S, cw = std::max(4.f, f->CalcTextSizeA(sz, FLT_MAX, 0, "#").x), chh = sz * 1.1f;
     int cols = (int)((b.x - a.x) / cw) + 1, rows = (int)((b.y - a.y) / chh) + 1;
@@ -3314,15 +3453,15 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
     ImVec4 ac = acc();
     ImGui::ColorConvertRGBtoHSV(ac.x, ac.y, ac.z, h0, s0, v0);
     float sa = std::min(s0, 0.8f);  // tout suit l'accent : sa teinte et sa saturation (accent gris -> fond gris)
-    static const float effHue[] = {0.11f, 0.6f, 0.36f, 0.85f, 0.05f, 0.58f, 0.75f, 0.42f, 0.08f, 0.98f, 0.85f, 0.9f, 0.08f, 0.5f, 0.72f, 0.07f, 0.55f, 0.52f, 0.62f, 0.8f};  // « couleurs de l'effet » : la couleur naturelle de chaque style
-    if (g_set.asciiColor == 1) { h0 = effHue[kind % 20]; sa = 0.75f; }
+    static const float effHue[] = {0.11f, 0.6f, 0.36f, 0.85f, 0.05f, 0.58f, 0.75f, 0.42f, 0.08f, 0.98f, 0.85f, 0.9f, 0.08f, 0.5f, 0.72f, 0.07f, 0.55f, 0.52f, 0.62f, 0.8f, 0.f};  // « couleurs de l'effet » : la couleur naturelle de chaque style
+    if (g_set.asciiColor == 1) { h0 = effHue[kind % 21]; sa = 0.75f; }
     else if (g_set.asciiColor == 2) sa = 0;
     else if (g_set.asciiColor == 3) { ImGui::ColorConvertRGBtoHSV(g_set.asciiCustom[0], g_set.asciiCustom[1], g_set.asciiCustom[2], h0, s0, v0); sa = std::min(s0, 0.8f); }
     dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
                                 ImGui::GetColorU32(hsv(h0, sa, 0.03f)), ImGui::GetColorU32(hsv(h0, sa, 0.04f)));
     auto put = [&](int x, int y, char c, ImVec4 col) {
         if (c == ' ' || col.w <= 0.02f) return;
-        col.w *= g_set.asciiAlpha;
+        col.w = std::min(1.f, col.w * g_set.asciiAlpha * (0.85f + 0.4f * bass));
         char s2[4] = {c, 0, 0, 0};
         int n = 1;
         auto utf8 = [&](unsigned cp) { s2[0] = (char)(0xE0 | (cp >> 12)); s2[1] = (char)(0x80 | ((cp >> 6) & 63)); s2[2] = (char)(0x80 | (cp & 63)); n = 3; };
@@ -3823,6 +3962,11 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             float u = (float)i / nb;
             float beat = powf(std::max(0.f, sinf(t * 7.8f)), 8) * (1 - u) * 0.5f;  // le « boum » des basses à gauche
             float hgt = std::clamp((0.15f + 0.7f * fbm(i * 0.18f, t * 1.8f) + beat) * energy * (1.1f - 0.35f * u), 0.04f, 1.f);
+            if (live) {  // le vrai son : chaque barre suit sa bande de fréquences
+                float bf = u * 15, fr = bf - floorf(bf);
+                int b0 = (int)bf;
+                hgt = std::clamp(0.04f + 0.96f * (spec[b0] * (1 - fr) + spec[std::min(b0 + 1, 15)] * fr), 0.04f, 1.f);
+            }
             int top = base - (int)(hgt * base * 0.9f);
             for (int y = top; y < base; y++) {
                 float k = (float)(base - y) / (base * 0.9f);
@@ -3835,6 +3979,42 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             }
         }
         for (int x = 0; x < cols; x++) { ImVec4 c = hsv(h0, sa * 0.5f, 0.6f); c.w = 0.5f; put(x, base, '-', c); }
+    } else if (kind == 20) {  // pochette : la pochette du titre en cours redessinée en caractères, qui dérive et pulse
+        struct Img { int w = 0, h = 0; std::vector<uint8_t> px; };
+        static std::map<std::string, Img> cache;
+        static std::set<std::string> busy;
+        Track* tr = current();
+        std::string src = tr ? tr->image : "";
+        auto it = cache.find(src);
+        if (!src.empty() && it == cache.end() && busy.insert(src).second)
+            std::thread([src] {  // décodée une fois, petite (128 px), hors de l'interface
+                Img im;
+                plat::decodeImage(src, 128, im.px, im.w, im.h);
+                std::lock_guard lk(g_mx);
+                if (cache.size() > 12) cache.clear();
+                cache[src] = std::move(im); busy.erase(src);
+                wake();
+            }).detach();
+        if (it == cache.end() || it->second.px.empty()) {  // pas encore là : quelques étoiles
+            for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) star(x, y, 0.99f);
+        } else {
+            const Img& im = it->second;
+            float W = b.x - a.x, H = b.y - a.y, M = std::max(W, H);
+            float z = 1.06f + 0.05f * sinf(t * 0.13f) + 0.04f * bass;  // zoom lent + pulse sur les basses
+            float pu = 0.03f * sinf(t * 0.09f), pv = 0.03f * cosf(t * 0.07f);
+            bool real = g_set.asciiColor <= 1;  // accent ou « couleurs de l'effet » : les vraies couleurs de la pochette
+            for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+                float u = 0.5f + pu + ((x + 0.5f) * cw - W * 0.5f) / (M * z), v = 0.5f + pv + ((y + 0.5f) * chh - H * 0.5f) / (M * z);
+                if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
+                const uint8_t* q = &im.px[((size_t)(v * im.h) * im.w + (size_t)(u * im.w)) * 4];
+                float r = q[0] / 255.f, g = q[1] / 255.f, bl = q[2] / 255.f, lum = r * 0.3f + g * 0.59f + bl * 0.11f;
+                int ri = (int)(lum * (nr - 1)) + 1;
+                if (hash2(x + (int)(t * 3), y) > 0.985f) ri = std::clamp(ri + (hash2(x, y + (int)(t * 3)) > 0.5f ? 1 : -1), 1, nr);  // quelques caractères qui scintillent
+                ImVec4 c = real ? ImVec4{std::min(1.f, r * 1.15f + 0.05f), std::min(1.f, g * 1.15f + 0.05f), std::min(1.f, bl * 1.15f + 0.05f), 1} : hsv(h0, sa, 0.25f + 0.75f * lum);
+                c.w = 0.3f + 0.7f * lum;
+                put(x, y, ramp[ri], c);
+            }
+        }
     }
     dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.15f), col(0, 0, 0, 0.15f), col(0, 0, 0, 0.35f), col(0, 0, 0, 0.35f));  // texte de l'interface lisible
 }
@@ -4692,6 +4872,52 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
             if (on > 0.01f && g_set.neon > 0)  // lueur néon
                 for (ImVec2 o : {ImVec2{2 * S, 0}, ImVec2{-2 * S, 0}, ImVec2{0, 2 * S}, ImVec2{0, -2 * S}})
                     ldl->AddText(f, fs, tp + o, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.28f * g_set.neon * on}), sb, se);
+            if (i == curLine && g_set.lyricsStyle) {  // ligne chantée animée (réglage « Sung line animation »)
+                int ls = g_set.lyricsStyle;
+                float tt = (float)ImGui::GetTime(), fill = std::clamp(done - acc0, 0.f, sw);
+                ImU32 full = col(1, 1, 1, on), dim = col(1, 1, 1, ls == 1 ? 0.1f : 0.3f);
+                if (ls == 1) {  // machine à écrire : seul le texte déjà chanté apparaît, curseur qui clignote
+                    ldl->PushClipRect(tp, tp + ImVec2{fill, lh}, true); ldl->AddText(f, fs, tp, full, sb, se); ldl->PopClipRect();
+                    if (fill < sw) {
+                        ldl->AddText(f, fs, tp, dim, sb, se);
+                        if (fill > 0 || k == 0) if (fmodf(tt * 2, 1.f) < 0.6f) ldl->AddRectFilled(tp + ImVec2{fill + 2 * S, fs * 0.12f}, tp + ImVec2{fill + 2 * S + fs * 0.09f, fs * 1.05f}, ImGui::GetColorU32(a4));
+                    }
+                } else {
+                    float x = 0;
+                    int ci = 0;
+                    if (ls == 3 && hash2((int)(tt * 8), i) > 0.82f) {  // glitch : décalage rouge / cyan par moments
+                        ldl->AddText(f, fs, tp + ImVec2{3 * S, 0}, IM_COL32(255, 40, 90, 120), sb, se);
+                        ldl->AddText(f, fs, tp + ImVec2{-3 * S, 0}, IM_COL32(40, 220, 255, 120), sb, se);
+                    }
+                    for (const char* c = sb; c < se;) {  // lettre par lettre
+                        unsigned char b0 = (unsigned char)*c;
+                        const char* cn = c + (b0 < 0x80 ? 1 : b0 < 0xE0 ? 2 : b0 < 0xF0 ? 3 : 4);
+                        if (cn > se) cn = se;
+                        float cwid = f->CalcTextSizeA(fs, FLT_MAX, 0, c, cn).x;
+                        bool sung = x + cwid * 0.5f <= fill;
+                        ImVec2 o{0, 0};
+                        ImU32 cc = sung ? full : dim;
+                        if (ls == 2) o.y = sinf(tt * 5 + (sp.x + x) * 0.02f / S) * fs * (sung ? 0.1f : 0.05f);  // vague
+                        else if (ls == 3) {  // glitch : des lettres sautent de côté
+                            int slot = (int)(tt * 12);
+                            if (hash2(slot, ci + i * 131) > 0.94f) o.x = (hash2(slot, ci + 7) - 0.5f) * fs * 0.5f;
+                        } else if (ls == 4) {  // néon : lettres chantées teintées et lumineuses, halo qui pulse
+                            if (sung) {
+                                float pulse = 0.6f + 0.4f * sinf(tt * 4);
+                                for (ImVec2 g : {ImVec2{3 * S, 0}, ImVec2{-3 * S, 0}, ImVec2{0, 3 * S}, ImVec2{0, -3 * S}})
+                                    ldl->AddText(f, fs, tp + ImVec2{x, 0} + g, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.3f * pulse * on}), c, cn);
+                                cc = ImGui::GetColorU32(ImVec4{0.6f + 0.4f * a4.x, 0.6f + 0.4f * a4.y, 0.6f + 0.4f * a4.z, on});
+                            }
+                        } else if (ls == 5) {  // montée : chaque lettre monte à sa place quand elle est chantée
+                            float u = std::clamp((fill - x) / (fs * 1.5f), 0.f, 1.f);
+                            o.y = (1 - u) * fs * 0.3f;
+                            cc = col(1, 1, 1, (0.18f + 0.82f * u) * std::max(on, 0.3f));
+                        }
+                        ldl->AddText(f, fs, tp + ImVec2{x, 0} + o, cc, c, cn);
+                        x += cwid; c = cn; ci++;
+                    }
+                }
+            } else {
             ldl->AddText(f, fs, tp, col(1, 1, 1, i == curLine ? 0.42f + 0.2f * (1 - on) : alpha), sb, se);
             if (i == curLine) {  // partie déjà chantée : blanc plein, se remplit de gauche à droite
                 float fill = std::clamp(done - acc0, 0.f, sw);
@@ -4700,6 +4926,7 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
                     ldl->AddText(f, fs, tp, col(1, 1, 1, on), sb, se);
                     ldl->PopClipRect();
                 }
+            }
             }
             acc0 += sw;
         }
@@ -4990,7 +5217,7 @@ static bool themeFrom(json& j, MyTheme& m) {  // false : pas un thème Glass
     }
     get("bg", m.t.bg); get("glass", m.t.glass); get("dim", m.t.dim); get("tintAmt", m.t.tintAmt); get("rounding", m.t.rounding);
     get("neon", m.t.neon); get("accentAuto", m.t.accentAuto); get("particles", m.t.particles);
-    m.t.bg = std::clamp(m.t.bg, 0, 29); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 29 : ASCII
+    m.t.bg = std::clamp(m.t.bg, 0, 30); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 30 : ASCII
     m.t.glass = std::clamp(m.t.glass, 0.f, 0.35f); m.t.dim = std::clamp(m.t.dim, 0.f, 0.9f); m.t.rounding = std::clamp(m.t.rounding, 0.f, 30.f);
     return true;
 }
@@ -5117,6 +5344,66 @@ static void settingsView() {
         ImGui::SameLine();
         if (ImGui::Button("Themes folder")) { std::error_code ec; fs::create_directories(themeDir(), ec); plat::openUrl(ustr(themeDir())); }
         ImGui::TextDisabled("A theme = your colors, background, image, particles, glass and corners. .glasstheme files: share them, import other people's.");
+        // galerie partagée : thèmes publiés par les utilisateurs (dépôt GitHub public, ajoutés automatiquement)
+        static const char* kThemesRepo = "lanaryy-hash/glass-themes";
+        static std::vector<std::pair<MyTheme, std::string>> community;  // thème, auteur
+        static int commState = 0;  // 0 fermé, 1 chargement, 2 prêt, 3 rien / hors ligne
+        if (ImGui::Button(commState == 2 ? "Hide community themes" : "Community themes")) {
+            if (commState == 2) commState = 0;
+            else if (commState != 1) {
+                commState = 1;
+                std::thread([] {
+                    std::string body = plat::httpGet(std::string("https://raw.githubusercontent.com/") + kThemesRepo + "/main/themes.json?t=" + std::to_string(nowId()));
+                    std::vector<std::pair<MyTheme, std::string>> v;
+                    try {
+                        json j = json::parse(body);
+                        if (j.is_array()) for (auto& e : j) { MyTheme m; if (e.is_object() && themeFrom(e, m)) v.push_back({m, jstr(e, "author")}); }
+                    } catch (...) {}
+                    std::lock_guard lk(g_mx);
+                    community = std::move(v);
+                    commState = community.empty() ? 3 : 2;
+                    wake();
+                }).detach();
+            }
+        }
+        ImGui::SameLine();
+        static char sname[48];
+        if (ImGui::Button("Share my theme...")) { sname[0] = 0; ImGui::OpenPopup("sharetheme"); }
+        if (ImGui::BeginPopup("sharetheme")) {
+            ImGui::TextUnformatted("Name of your theme");
+            ImGui::SetNextItemWidth(260 * S);
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            bool ok = ImGui::InputTextWithHint("##sn", "My theme", sname, sizeof sname, ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGui::TextDisabled("Opens GitHub with your theme ready: press \"Create\" (free account).\nIt appears in everyone's gallery a minute later.");
+            if ((ok || accentButton("Publish", {140 * S, 34 * S})) && sname[0]) {
+                MyTheme m = currentTheme(sname);
+                if (m.wall.rfind("wh:", 0) != 0 && m.wall.rfind("http", 0) != 0) m.wall.clear();  // une image de ton PC ne se partage pas
+                std::string body = "```json\n" + themeJson(m).dump(2) + "\n```\n\nSent from Glass: this theme is added to the gallery automatically.";
+                plat::openUrl(std::string("https://github.com/") + kThemesRepo + "/issues/new?title=" + urlEnc("Theme: " + m.name) + "&body=" + urlEnc(body));
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        if (commState == 1) { ImGui::SameLine(); ImGui::TextDisabled("Loading..."); }
+        if (commState == 3) { ImGui::SameLine(); ImGui::TextDisabled("No community themes yet (or offline)."); }
+        if (commState == 2) {
+            n = 0;
+            for (int i = 0; i < (int)community.size(); i++) {
+                auto& [m, author] = community[i];
+                ImGui::PushID(5000 + i);
+                if (card(m.t, m.name.c_str())) {  // clic : installé dans tes thèmes et appliqué
+                    auto it = std::find_if(g_myThemes.begin(), g_myThemes.end(), [&](const MyTheme& x) { return x.name == m.name; });
+                    if (it != g_myThemes.end()) *it = m; else g_myThemes.push_back(m);
+                    saveMyThemes();
+                    applyTheme(m.t); g_set.wall = m.wall; changed = true;
+                    g_status = "Theme \"" + m.name + "\" installed";
+                }
+                ImGui::SetItemTooltip("by %s · click to install", author.empty() ? "someone" : author.c_str());
+                ImGui::PopID();
+            }
+            ImGui::SetCursorPosX(x0);
+            ImGui::Dummy({0, 4 * S});
+        }
         if (ImGui::BeginPopup("savetheme")) {
             ImGui::TextUnformatted("Theme name");
             ImGui::SetNextItemWidth(240 * S);
@@ -5152,9 +5439,9 @@ static void settingsView() {
                                          {"Fire", "Rising flames"}, {"Ocean", "Moonlit waves"}, {"Tunnel", "Endless tunnel"}, {"Aurora", "Northern lights"}, {"Donut", "The spinning torus"},
                                          {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"},
                                          {"Galaxy", "Spiral of a billion stars"}, {"Lanterns", "Paper lanterns rising"}, {"Hyperspace", "Jump to light speed"}, {"Globe", "Spinning wireframe planet"},
-                                         {"Storm", "Lightning and heavy rain"}, {"Equalizer", "Bars dancing to the beat"}};
+                                         {"Storm", "Lightning and heavy rain"}, {"Equalizer", "Bars dancing to the beat"}, {"Cover", "Your song's cover in ASCII"}};
         static const struct { const char* title; std::vector<int> ids; } groups[] = {
-            {"Space", {0, 14, 12, 1}}, {"Japanese", {9, 10, 15}}, {"Futuristic", {11, 16, 17, 6, 2}}, {"Nature", {18, 4, 5, 7}}, {"Special", {19, 13, 8, 3}}};
+            {"Music", {20, 19}}, {"Space", {0, 14, 12, 1}}, {"Japanese", {9, 10, 15}}, {"Futuristic", {11, 16, 17, 6, 2}}, {"Nature", {18, 4, 5, 7}}, {"Special", {13, 8, 3}}};
         float tw = 150 * S, th = 90 * S, gap = 12 * S;
         for (auto& g : groups) {
             ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", g.title); ImGui::SameLine(lw);
@@ -5197,6 +5484,14 @@ static void settingsView() {
         { int v = (int)lroundf(g_set.asciiSize * 100); if (ImGui::SliderInt("##asz", &v, 50, 200, "%d %%")) { g_set.asciiSize = v / 100.f; changed = true; } }
         label("Speed");
         { int v = (int)lroundf(g_set.asciiSpeed * 100); if (ImGui::SliderInt("##asp", &v, 0, 300, "%d %%")) { g_set.asciiSpeed = v / 100.f; changed = true; } }
+        label("React to the music");
+        changed |= ImGui::Checkbox("##arc", &g_set.asciiReact);
+        ImGui::SameLine();
+#ifdef _WIN32
+        ImGui::TextDisabled("(listens to what your PC plays: pulses on the bass, faster when it's loud)");
+#else
+        ImGui::TextDisabled("(Windows only)");
+#endif
         label("Background intensity");
         { int v = (int)lroundf(g_set.asciiAlpha * 100); if (ImGui::SliderInt("##aal", &v, 10, 100, "%d %%")) { g_set.asciiAlpha = v / 100.f; changed = true; } }
     }
@@ -5294,6 +5589,8 @@ static void settingsView() {
     changed |= ImGui::SliderInt("##ly", &g_set.lyricsSize, 18, 48);
     label("Centered lyrics");
     changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
+    label("Sung line animation");
+    changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, "Classic (karaoke fill)\0Typewriter\0Wave\0Glitch\0Neon\0Rise\0");
     label("Sync lyrics to the audio (AI)");
     changed |= ImGui::Checkbox("##alg", &g_set.alignLyrics);
     ImGui::SameLine(); ImGui::TextDisabled("(AI listens to each song once when you open its lyrics)");
@@ -5319,7 +5616,21 @@ static void settingsView() {
         webSetup();
     }
     label("");
-    ImGui::TextDisabled(g_set.source == 2 ? "Lighter, but sometimes a different version of the song."
+    if (g_webOk && !g_spFree) {
+        label("Use the Spotify web player");
+        changed |= ImGui::Checkbox("##spweb", &g_set.spWeb);
+        ImGui::SameLine(); ImGui::TextDisabled("(the way Spotify Free plays; for testing)");
+    }
+    if (spWebMode()) {  // Spotify Free : le vrai son passe par le lecteur web de Spotify (connexion une fois)
+        label("Spotify Free player");
+        if (g_swAuth) ImGui::TextUnformatted("Connected");
+        else if (ImGui::Button("Sign in to Spotify (once)")) { g_swLogin = true; if (g_swStarted) plat::webShow(3, true); }
+        if (g_swAuth) { ImGui::SameLine(); if (ImGui::Button("Show the Spotify page")) { g_swLogin = true; plat::webShow(3, true); } }
+        label("");
+    }
+    ImGui::TextDisabled(spWebMode() ? (g_swAuth ? "Spotify Free: real Spotify sound through the Spotify web player, hidden (Spotify's ads play)."
+                                             : "Spotify Free: sign in once for the real Spotify sound; until then the sound comes from YouTube.")
+                      : g_set.source == 2 ? "Lighter, but sometimes a different version of the song."
                                           : "Real version (Premium). Built-in player: ~100-150 MB more RAM.");
     label("Preloaded songs (YouTube)");
     {
@@ -6727,7 +7038,24 @@ static void fullPlayer(ImGuiViewport* vp) {
     bool lyr = portrait || sz.x > 1000 * S;
     float cs = portrait ? sz.x : lyr ? sz.y : std::min(sz.y, sz.x);  // toute la largeur / toute la hauteur
     ImVec2 ca{o.x, portrait ? o.y : o.y + (sz.y - cs) * 0.5f};
+    // fond ASCII : tout flotte au-dessus de la scène (pochette en carte, paroles sur un panneau sombre) au lieu de la pochette géante
+    bool floating = g_set.bg >= 10 && !portrait;
+    float colW = sz.x * 0.4f, fcs = std::min({colW * 0.72f, sz.y * 0.46f, 520 * S});
+    ImVec2 fca{o.x + (colW - fcs) * 0.5f + 24 * S, o.y + (sz.y - fcs - 300 * S) * 0.5f};
 
+    if (floating) {
+        float k = animTo(ImGui::GetID("##fcov"), isPlaying() || !t ? 1.f : 0.92f, 4);  // la carte « respire » : un peu plus petite en pause
+        float r = 22 * S, grow = (1 - k) * fcs * 0.5f;
+        ImVec2 a = fca + ImVec2{grow, grow}, b = fca + ImVec2{fcs - grow, fcs - grow};
+        ImVec4 ac = acc();
+        glow(dl, (a + b) * 0.5f, fcs * 0.9f, ac, 0.35f);  // halo de la couleur d'accent derrière la carte
+        for (int i = 1; i <= 6; i++) dl->AddRectFilled(a + ImVec2{0, i * 4.f * S}, b + ImVec2{0, i * 5.f * S}, col(0, 0, 0, 0.07f), r + i * 3 * S);
+        ImTextureID ftx = t ? tex(hiRes(t->image), 1280) : 0;
+        if (!ftx && t) ftx = tex(t->image, 300);
+        if (ftx) dl->AddImageRounded(ftx, a, b, {0, 0}, {1, 1}, IM_COL32_WHITE, r);
+        else coverAt(dl, "icon:", "", a, b.x - a.x, r);
+        dl->AddRect(a, b, col(1, 1, 1, 0.12f), r, 0, 1 * S);
+    } else {
     // la pochette en haute définition (la petite en attendant), puis un voile sombre en bas pour lire le titre et les commandes
     float k = animTo(ImGui::GetID("##fcov"), isPlaying() || !t ? 1.f : 0.6f, 4);  // s'assombrit un peu en pause
     ImTextureID tx = t ? tex(hiRes(t->image), 1280) : 0;
@@ -6736,6 +7064,7 @@ static void fullPlayer(ImGuiViewport* vp) {
     else coverAt(dl, "icon:", "", ca + ImVec2{cs * 0.25f, cs * 0.25f}, cs * 0.4f, 24 * S);
     float sh = sz.y * (portrait ? 0.4f : 0.55f);  // plus sombre en bas, là où sont le titre et les commandes
     dl->AddRectFilledMultiColor({o.x, o.y + sz.y - sh}, {o.x + sz.x, o.y + sz.y}, col(0, 0, 0, 0), col(0, 0, 0, 0), col(0, 0, 0, 0.3f), col(0, 0, 0, 0.88f));
+    }
 
     // en haut à gauche : quitter le plein écran (sur un rond sombre, lisible sur n'importe quelle pochette)
     dl->AddCircleFilled(o + ImVec2{38 * S, 36 * S}, 20 * S, col(0, 0, 0, 0.35f), 32);
@@ -6746,6 +7075,7 @@ static void fullPlayer(ImGuiViewport* vp) {
     // titre, artiste, favori, progression, commandes, volume : en bas à gauche, sur la pochette
     float cw = portrait ? std::min(sz.x - 96 * S, 620 * S) : std::min(cs * 0.72f, 560 * S), x0 = portrait ? o.x + (sz.x - cw) / 2 : o.x + 48 * S, cx = x0 + cw / 2;
     float ty = o.y + sz.y - 290 * S;
+    if (floating) { cw = fcs; x0 = fca.x; cx = x0 + cw / 2; ty = fca.y + fcs + 34 * S; }  // sous la carte, même largeur
     textAt(dl, {x0, ty}, cw - 48 * S, col(1, 1, 1), t ? t->title : "Glass", g_bold, 30);
     textAt(dl, {x0, ty + 40 * S}, cw - 48 * S, col(1, 1, 1, 0.7f), t ? t->artist : "Nothing playing", nullptr, 19);
     ImGui::SetCursorScreenPos({x0 + cw - 40 * S, ty + 8 * S});
@@ -6789,6 +7119,12 @@ static void fullPlayer(ImGuiViewport* vp) {
     if (lyr) {  // à droite, ou (écran vertical) entre la pochette et les commandes
         float lx = portrait ? x0 : o.x + std::max(cs * 0.88f, sz.x * 0.52f);  // là où la pochette s'est presque effacée
         float ly = portrait ? o.y + cs * 0.72f : o.y + 60 * S, lw = portrait ? cw : o.x + sz.x - 60 * S - lx, lh = portrait ? ty - 40 * S - ly : sz.y - 120 * S;
+        if (floating) {  // panneau sombre arrondi sous les paroles : lisibles sur n'importe quelle scène
+            lx = o.x + colW + 70 * S; ly = o.y + 70 * S; lw = sz.x - colW - 150 * S; lh = sz.y - 140 * S;
+            ImVec2 pa{lx - 36 * S, ly - 26 * S}, pb{lx + lw + 36 * S, ly + lh + 26 * S};
+            dl->AddRectFilled(pa, pb, col(0, 0, 0, 0.5f), 30 * S);
+            dl->AddRect(pa, pb, col(1, 1, 1, 0.07f), 30 * S, 0, 1 * S);
+        }
         ImGui::SetCursorScreenPos({lx, ly});
         if (lh > 120 * S) ImGui::BeginChild("fulllyr", {lw, lh}, 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
         else { lyr = false; }
@@ -7553,9 +7889,17 @@ bool app::tick() {
         if (!g_sp && g_has && !g_loading && !g_failed && plat::audioEnded()) onTrackEnd();
         if (g_spEnded) { g_spEnded = false; onTrackEnd(); }
         if (g_sleepAt > 0 && now() >= g_sleepAt) { g_sleepAt = 0; pausePlayback(); g_status = "Sleep timer: playback stopped"; }
-        if (g_webOk && g_set.source != 2 && !g_wvStarted) startWebView();  // lecteur officiel seulement s'il sert
+        if (g_webOk && !spWebMode() && g_set.source != 2 && !g_wvStarted) startWebView();
+        if (g_wvStarted && spWebMode()) stopWebView();  // lecteur officiel seulement s'il sert
         if (g_wvStarted && g_set.source == 2) stopWebView();
         if (g_set.apple && !g_amStarted) startApple();
+        bool wantSw = spWebMode() && g_webOk && g_set.source != 2;  // Spotify Free : le lecteur web caché
+        if (wantSw && !g_swStarted) {
+            g_swStarted = true;
+            plat::webStart(3, "", "https://open.spotify.com/", kSpWebJs, g_set.vol * g_set.vol);
+            if (g_swLogin) plat::webShow(3, true);
+        }
+        if (!wantSw && g_swStarted) { plat::webStop(3); g_swStarted = g_swAuth = false; if (g_spWeb) g_sp = g_spWeb = false; }
         if (!g_scToken.empty() && !g_scStarted && g_scNextRefresh > 0 && now() > g_scNextRefresh) g_scRefresh = true;
         if ((g_scLogin || g_scRefresh) && !g_scStarted) {
             g_scStarted = true; g_scStartT = now();
@@ -7621,7 +7965,7 @@ void app::onWeb(int id, const std::string& msg) {
     json j = json::parse(msg, nullptr, false);
     if (!j.is_object()) return;
     std::lock_guard lk(g_mx);
-    if (id == 1) onApple(j); else if (id == 2) onSoundcloud(j); else onPlayer(j);
+    if (id == 1) onApple(j); else if (id == 2) onSoundcloud(j); else if (id == 3) onSpWeb(j); else onPlayer(j);
 }
 
 void app::media(int cmd) {

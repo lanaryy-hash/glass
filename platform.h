@@ -94,6 +94,8 @@ struct ShareCard {
     std::string fontReg, fontBold;      // fichiers .ttf de la police de Glass ("" : celle du système)
 };
 bool shareCard(const ShareCard& c, std::string& savedTo);
+// Le son qui sort du PC, en 16 bandes (graves -> aigus, 0..1). false : pas de capture (Mac) ou silence.
+bool audioSpectrum(float* bands, int n);
 }
 
 // Fourni par Glass au système.

@@ -402,7 +402,7 @@ static void hideWeb(NSWindow* w);
 @end
 
 struct Web { WKWebView* view; NSWindow* win; GlassWeb* handler; };
-static Web g_webs[3];  // 0 Spotify, 1 Apple Music, 2 connexion SoundCloud
+static Web g_webs[4];  // 0 Spotify, 1 Apple Music, 2 connexion SoundCloud, 3 lecteur web Spotify (Free)
 
 static void hideWeb(NSWindow* w) {  // minuscule et quasi transparente : la page se croit affichée, on ne la voit pas
     w.styleMask = NSWindowStyleMaskBorderless;
@@ -905,4 +905,9 @@ bool plat::shareCard(const ShareCard& c, std::string& savedTo) {
         [pb setData:png forType:NSPasteboardTypePNG];
     });
     return true;
+}
+
+bool plat::audioSpectrum(float* bands, int n) {  // pas de capture du son du système sur Mac : animation simulée
+    for (int i = 0; i < n; i++) bands[i] = 0;
+    return false;
 }
