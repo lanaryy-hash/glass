@@ -907,6 +907,47 @@ bool plat::shareCard(const ShareCard& c, std::string& savedTo) {
     return true;
 }
 
+std::string plat::httpPost(const std::string& url, const std::string& body, const std::string& headers) {
+    std::string out;
+    CURL* c = curlFor(url);
+    if (!c) return out;
+    curl_slist* hl = curlHeaders(headers);
+    if (hl) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hl);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)body.size());
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curlAppend);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &out);
+    if (curl_easy_perform(c) != CURLE_OK) out.clear();
+    curl_easy_cleanup(c);
+    curl_slist_free_all(hl);
+    return out;
+}
+
+void plat::httpStream(const std::string& url, const std::function<bool(const std::string&)>& onLine) {
+    struct StreamState { std::string buf; const std::function<bool(const std::string&)>* f; } st{"", &onLine};
+    CURL* c = curlFor(url);
+    if (!c) return;
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char* p, size_t s, size_t n, void* u) -> size_t {
+        auto* st = (StreamState*)u;
+        st->buf.append(p, s * n);
+        for (size_t e; (e = st->buf.find('\n')) != std::string::npos;) {
+            std::string line = st->buf.substr(0, e);
+            st->buf.erase(0, e + 1);
+            if (!(*st->f)(line)) return 0;  // arrête le flux
+        }
+        return s * n;
+    });
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &st);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 120L);  // signe de vie du relais toutes les 45 s
+    curl_easy_perform(c);
+    curl_easy_cleanup(c);
+}
+
+int plat::setHotkeys(const int*, int) { return 0; }  // raccourcis globaux : Windows seulement
+void plat::setDesktopBg(bool) {}                      // fond d'écran animé : Windows seulement
+
 bool plat::audioSpectrum(float* bands, int n) {  // pas de capture du son du système sur Mac : animation simulée
     for (int i = 0; i < n; i++) bands[i] = 0;
     return false;

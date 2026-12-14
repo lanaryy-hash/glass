@@ -59,6 +59,9 @@ struct Settings {
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
     bool spWeb = false;                          // Spotify : lecteur web caché même avec Premium (comme un compte Free)
+    std::string lyricsTr;                        // traduction des paroles : code de langue ("" = aucune)
+    bool deskBg = false;                         // fond ASCII animé sur le bureau Windows
+    std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
     int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
     bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
     int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso)
@@ -223,7 +226,7 @@ static void saveSettings() {
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
-              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
+              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify},
@@ -243,7 +246,7 @@ static void loadSettings() {
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
-    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("asciiReact", s.asciiReact);
+    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
     get("notify", s.notify);
@@ -3431,14 +3434,12 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
     // le son du PC : une fois par image. Le temps avance plus vite quand la musique est forte, tout pulse sur les basses.
     static float spec[16];
     static bool live = false;
-    static int specFrame = -1;
     static double tAcc = 0, tLast = 0;
-    if (specFrame != ImGui::GetFrameCount()) {
-        specFrame = ImGui::GetFrameCount();
+    if (now() - tLast > 0.004) {
         live = g_set.asciiReact && plat::audioSpectrum(spec, 16);
         if (!live) for (float& v : spec) v *= 0.9f;
-        double now = ImGui::GetTime(), dt = std::clamp(now - tLast, 0.0, 0.1);
-        tLast = now;
+        double tn = now(), dt = std::clamp(tn - tLast, 0.0, 0.1);
+        tLast = tn;
         float energy = 0;
         for (float v : spec) energy += v / 16;
         tAcc += dt * g_set.asciiSpeed * (1 + energy * 1.5f);
@@ -4745,6 +4746,128 @@ static void wrongLyrics(const Track& t) {  // g_mx tenu : on oublie ces paroles 
     g_status = "Looking for other lyrics...";
 }
 
+// Paroles traduites (Google Traduction), une fois par paroles et par langue ; nullptr tant que rien n'est arrivé.
+static std::map<std::string, std::vector<std::string>> g_trans;
+static const std::vector<std::string>* lyricsTranslation() {
+    if (g_set.lyricsTr.empty() || g_lyr.empty()) return nullptr;
+    std::string key = g_lyrKey + "|" + std::to_string(g_lyr.size()) + "|" + g_set.lyricsTr;
+    if (auto it = g_trans.find(key); it != g_trans.end()) return it->second.size() == g_lyr.size() ? &it->second : nullptr;
+    g_trans[key] = {};
+    std::string text;
+    for (auto& l : g_lyr) text += l.w + "\n";
+    std::thread([key, text, n = g_lyr.size(), lang = g_set.lyricsTr] {
+        json r = json::parse(plat::httpPost("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&dt=t&tl=" + lang, "q=" + urlEnc(text),
+                                            "Content-Type: application/x-www-form-urlencoded\r\n"), nullptr, false);
+        std::vector<std::string> out;
+        if (r.is_array() && !r.empty() && r[0].is_array() && !(r.size() > 2 && r[2] == lang)) {  // déjà dans cette langue : rien à afficher
+            std::string all;
+            for (auto& seg : r[0]) if (seg.is_array() && !seg.empty() && seg[0].is_string()) all += seg[0].get<std::string>();
+            for (size_t a = 0; out.size() < n && a <= all.size();) {
+                size_t e = all.find('\n', a);
+                std::string ln = all.substr(a, e == std::string::npos ? std::string::npos : e - a);
+                while (!ln.empty() && ln.back() == ' ') ln.pop_back();
+                out.push_back(ln);
+                if (e == std::string::npos) break;
+                a = e + 1;
+            }
+        }
+        out.resize(n);
+        std::lock_guard lk(g_mx);
+        g_trans[key] = out;
+        plat::wake();
+    }).detach();
+    return nullptr;
+}
+
+// Doublons : même titre (sans « remaster », « feat. »...) et même artiste principal.
+static std::string g_dupList;  // liste affichée en « doublons seulement »
+static std::string dupKey(const Track& t) {
+    std::string k = baseTitle(t.title) + "|" + firstArtist(t.artist);
+    for (char& c : k) c = (char)tolower((unsigned char)c);
+    return k;
+}
+
+// Raccourcis clavier globaux personnalisés (Windows).
+static const char* kHkNames[] = {"Play / pause", "Next song", "Previous song", "Like the song", "Mini player"};
+static std::string hkText(int mods, int key) {
+    if (!key) return "None";
+    std::string t = std::string(mods & 1 ? "Ctrl+" : "") + (mods & 2 ? "Shift+" : "") + (mods & 4 ? "Alt+" : "") + (mods & 8 ? "Win+" : "");
+    return t + ImGui::GetKeyName((ImGuiKey)key);
+}
+static void applyHotkeys() {
+    if (plat::setHotkeys(g_set.hk.data(), 5)) g_status = "A shortcut is already used by another app: pick another one";
+}
+
+// Écouter à deux : l'hôte publie ce qu'il écoute sur ntfy.sh (relais public gratuit, sans compte) ; l'invité suit (même titre, même moment).
+static int g_partyRole = 0;  // 0 non, 1 hôte, 2 invité
+static std::string g_partyCode;
+static std::atomic<int> g_partyGen{0};
+static json g_partyIn;       // dernier état reçu (g_mx)
+static long long unixMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+static std::string partyUrl() { return "https://ntfy.sh/glass-party-" + g_partyCode; }
+static void partyPublish() {
+    json j = {{"u", g_cur.local ? "party:" + g_cur.title + "|" + g_cur.artist : g_cur.uri}, {"ti", g_cur.title}, {"ar", g_cur.artist}, {"al", g_cur.album},
+              {"im", g_cur.local ? "" : g_cur.image}, {"ms", g_cur.ms}, {"p", posMs()}, {"pl", isPlaying()}, {"ts", unixMs()}};
+    std::thread([url = partyUrl(), b = j.dump()] { plat::httpPost(url, b, ""); }).detach();
+}
+static void partyStart(bool host, const std::string& code) {
+    int gen = ++g_partyGen;
+    g_partyRole = host ? 1 : 2; g_partyCode = code; g_partyIn = nullptr;
+    if (host) { g_status = "Listening together: give your friend the code " + code; return; }
+    g_status = "Joining " + code + "...";
+    std::thread([gen, url = partyUrl()] {
+        while (gen == g_partyGen) {  // flux ntfy ; il se reconnecte s'il se coupe
+            plat::httpStream(url + "/json?since=10m", [gen](const std::string& line) {
+                json m = json::parse(line, nullptr, false);
+                if (m.is_object() && jstr(m, "event") == "message") {
+                    json st = json::parse(jstr(m, "message"), nullptr, false);
+                    if (st.is_object()) { std::lock_guard lk(g_mx); if (gen == g_partyGen) g_partyIn = st; plat::wake(); }
+                }
+                return gen == g_partyGen;
+            });
+            for (int i = 0; i < 30 && gen == g_partyGen; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }).detach();
+}
+static void partyTick() {  // g_mx tenu
+    static json st;
+    static bool synced = true;
+    static std::string asked;
+    if (g_partyRole == 1) {  // hôte : publie à chaque changement (titre, pause, saut) et toutes les 20 s
+        static std::string lastU;
+        static bool lastPl = false;
+        static double lastPos = 0, lastT = 0, lastPub = 0;
+        if (!g_has || g_loading) return;
+        double n = now(), p = posMs();
+        bool pl = isPlaying(), jump = std::fabs(p - (lastPos + (lastPl ? (n - lastT) * 1000 : 0))) > 2500;
+        if (g_cur.uri != lastU || pl != lastPl || jump || n - lastPub > 20) { partyPublish(); lastPub = n; lastU = g_cur.uri; }
+        lastPl = pl; lastPos = p; lastT = n;
+        return;
+    }
+    if (g_partyRole != 2) return;
+    if (!g_partyIn.is_null()) { st = std::move(g_partyIn); g_partyIn = nullptr; synced = false; }
+    if (synced || !st.is_object()) return;
+    std::string u = jstr(st, "u");
+    if (u.empty()) { synced = true; return; }
+    if (!g_has || g_cur.uri != u) {
+        if (asked == u && g_loading) return;
+        asked = u;
+        List* l = findList("glass:party");
+        if (!l) { List nl; nl.uri = "glass:party"; nl.name = "Listening together"; nl.hidden = true; nl.loaded = true; g_lists.push_back(nl); l = &g_lists.back(); }
+        Track t{u, jstr(st, "ti"), jstr(st, "ar"), jstr(st, "al"), jstr(st, "im"), st.value("ms", 0)};
+        l->tracks = {t};
+        play("glass:party", 0);
+        g_status = "Listening together: " + t.title;
+        return;
+    }
+    if (g_loading) return;
+    bool pl = st.value("pl", false);
+    double target = st.value("p", 0.0) + (pl ? (double)(unixMs() - st.value("ts", 0LL)) : 0);
+    if (pl != isPlaying()) togglePlay();
+    if (std::fabs(posMs() - target) > 3000) seekMs(target);
+    synced = true;
+}
+
 static void lyricsView(bool header = true) {  // header = false : colonne des paroles du lecteur plein écran
     Track* t = current();
     if (!t) { ImGui::Dummy({0, 80 * S}); centerText("Play a song to see its lyrics.", g_bold, 22, col(1, 1, 1, 0.6f)); return; }
@@ -4844,10 +4967,13 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
             }
         }
     }
+    const std::vector<std::string>* trl = lyricsTranslation();
     for (int i = 0; i < (int)g_lyr.size(); i++) {
         const auto& segs = layout[i];
         ImVec2 sp = ImGui::GetCursorScreenPos();
-        float y0 = ImGui::GetCursorPosY(), blockH = segs.size() * lh;
+        const std::string* tl = trl && !(*trl)[i].empty() && (*trl)[i] != g_lyr[i].w ? &(*trl)[i] : nullptr;  // traduction sous la ligne
+        float tfs = fs * 0.6f;
+        float y0 = ImGui::GetCursorPosY(), blockH = segs.size() * lh + (tl ? tfs * 1.3f : 0);
         ImGui::PushID(i);
         bool clicked = ImGui::InvisibleButton("##l", {w, blockH});
         bool hov = ImGui::IsItemHovered();
@@ -4929,6 +5055,11 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
             }
             }
             acc0 += sw;
+        }
+        if (tl && visible) {
+            float tw = f->CalcTextSizeA(tfs, FLT_MAX, 0, tl->c_str()).x;
+            ImVec2 tp{sp.x + (g_set.lyricsCenter ? std::max(0.f, (w - tw) * 0.5f) : 0), sp.y + segs.size() * lh + 2 * S};
+            ldl->AddText(f, tfs, tp, col(1, 1, 1, std::min(alpha, 0.95f) * 0.6f), tl->c_str());
         }
         if (g_lyrSynced && hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (g_lyrSynced && clicked) { seekMs(g_lyr[i].t - off); userScrollT = -10; }
@@ -5494,6 +5625,11 @@ static void settingsView() {
 #endif
         label("Background intensity");
         { int v = (int)lroundf(g_set.asciiAlpha * 100); if (ImGui::SliderInt("##aal", &v, 10, 100, "%d %%")) { g_set.asciiAlpha = v / 100.f; changed = true; } }
+#ifdef _WIN32
+        label("Animated desktop wallpaper");
+        if (ImGui::Checkbox("##desk", &g_set.deskBg)) { plat::setDesktopBg(g_set.deskBg); changed = true; }
+        ImGui::SameLine(); ImGui::TextDisabled("(this background on your Windows desktop, behind the icons)");
+#endif
     }
     if (g_set.bg >= 7 && g_set.bg <= 9) {  // galerie : clic = ce fond
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(g_set.bg == 9 ? "Bleach image" : g_set.bg == 8 ? "Code Geass image" : "Evangelion image"); ImGui::SameLine(lw);
@@ -5591,6 +5727,14 @@ static void settingsView() {
     changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
     label("Sung line animation");
     changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, "Classic (karaoke fill)\0Typewriter\0Wave\0Glitch\0Neon\0Rise\0");
+    label("Translate lyrics");
+    {
+        static const char* codes[] = {"", "en", "fr", "es", "de", "it", "pt", "ja", "ko", "zh-CN", "ar", "ru", "tr"};
+        int cur = 0;
+        for (int i = 0; i < 13; i++) if (g_set.lyricsTr == codes[i]) cur = i;
+        if (ImGui::Combo("##ltr", &cur, "Off\0English\0French\0Spanish\0German\0Italian\0Portuguese\0Japanese\0Korean\0Chinese\0Arabic\0Russian\0Turkish\0")) { g_set.lyricsTr = codes[cur]; changed = true; }
+        ImGui::SameLine(); ImGui::TextDisabled("(under each line, by Google Translate; songs already in that language stay as they are)");
+    }
     label("Sync lyrics to the audio (AI)");
     changed |= ImGui::Checkbox("##alg", &g_set.alignLyrics);
     ImGui::SameLine(); ImGui::TextDisabled("(AI listens to each song once when you open its lyrics)");
@@ -5658,8 +5802,54 @@ static void settingsView() {
     ImGui::SameLine(); ImGui::TextDisabled("(songs similar to the last artist; otherwise the list starts over)");
     label("Stop at end of list");
     changed |= ImGui::Checkbox("##sae", &g_set.stopAtEnd);
+    label("Listen together");
+    {
+        static char code[16];
+        if (g_partyRole == 0) {
+            if (ImGui::Button("Start a session")) {
+                std::string c;
+                std::mt19937 rng{std::random_device{}()};
+                for (int i = 0; i < 6; i++) c += "abcdefghjkmnpqrstuvwxyz23456789"[rng() % 31];
+                partyStart(true, c);
+            }
+            ImGui::SameLine(); ImGui::SetNextItemWidth(110 * S);
+            ImGui::InputTextWithHint("##pc", "code", code, sizeof code, ImGuiInputTextFlags_CharsNoBlank);
+            ImGui::SameLine();
+            if (ImGui::Button("Join") && strlen(code) >= 4) { std::string c = code; for (char& ch : c) ch = (char)tolower((unsigned char)ch); partyStart(false, c); }
+        } else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text(g_partyRole == 1 ? "Hosting, code %s" : "Listening with code %s", g_partyCode.c_str());
+            if (g_partyRole == 1) { ImGui::SameLine(); if (ImGui::SmallButton("Copy code")) ImGui::SetClipboardText(g_partyCode.c_str()); }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Leave")) { g_partyGen++; g_partyRole = 0; g_status = "Left the session"; }
+        }
+        label("");
+        ImGui::TextDisabled("(a friend enters your code in their Glass: same song at the same moment; goes through ntfy.sh, a free public relay)");
+    }
     label("Keyboard media keys");
     if (ImGui::Checkbox("##mk", &g_set.mediaKeys)) { plat::setMediaKeys(g_set.mediaKeys); changed = true; }
+#ifdef _WIN32
+    {  // raccourcis globaux : marchent même quand Glass est derrière
+        static int cap = -1;
+        for (int i = 0; i < 5; i++) {
+            label(kHkNames[i]);
+            ImGui::PushID(800 + i);
+            std::string txt = cap == i ? "Press the keys... (Esc: none)" : hkText(g_set.hk[i * 2], g_set.hk[i * 2 + 1]);
+            if (ImGui::Button(txt.c_str(), {240 * S, 0})) cap = cap == i ? -1 : i;
+            ImGui::PopID();
+            if (i == 0) { ImGui::SameLine(); ImGui::TextDisabled("(global shortcuts: work even when Glass is in the background)"); }
+            if (cap != i) continue;
+            ImGuiIO& io = ImGui::GetIO();
+            for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; k++) {
+                if ((k >= ImGuiKey_LeftCtrl && k <= ImGuiKey_RightSuper) || !ImGui::IsKeyPressed((ImGuiKey)k, false)) continue;
+                if (k == ImGuiKey_Escape) g_set.hk[i * 2] = g_set.hk[i * 2 + 1] = 0;
+                else { g_set.hk[i * 2] = (io.KeyCtrl ? 1 : 0) | (io.KeyShift ? 2 : 0) | (io.KeyAlt ? 4 : 0) | (io.KeySuper ? 8 : 0); g_set.hk[i * 2 + 1] = k; }
+                cap = -1; changed = true; applyHotkeys();
+                break;
+            }
+        }
+    }
+#endif
     label("YouTube audio cache");
     ImGui::Text("%.0f Mo", cacheBytes / 1048576.0);
     ImGui::SameLine();
@@ -5876,6 +6066,22 @@ static void trackTable(List& l, const char* filter) {
         auto& t = l.tracks[i];
         if (!filter || !filter[0] || hasI(t.title, filter) || hasI(t.artist, filter) || hasI(t.album, filter)) idx.push_back(i);
     }
+    bool dupFix = false;
+    if (g_dupList == l.uri) {  // doublons seulement, rangés ensemble
+        std::map<std::string, int> n;
+        for (auto& t : l.tracks) n[dupKey(t)]++;
+        idx.erase(std::remove_if(idx.begin(), idx.end(), [&](int i) { return n[dupKey(l.tracks[i])] < 2; }), idx.end());
+        std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return dupKey(l.tracks[a]) < dupKey(l.tracks[b]); });
+        int extra = 0;
+        for (auto& [k, c] : n) extra += std::max(0, c - 1);
+        if (!extra) ImGui::TextDisabled("No duplicates in this list.");
+        else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%d extra cop%s", extra, extra > 1 ? "ies" : "y");
+            if (l.own || l.uri == "local") { ImGui::SameLine(); dupFix = ImGui::SmallButton("Keep one of each"); }
+            else { ImGui::SameLine(); ImGui::TextDisabled("(right-click a song to remove it)"); }
+        }
+    }
     float rowH = (g_set.density == 0 ? 44 : g_set.density == 1 ? 56 : 68) * S, cov = rowH - 16 * S;
     bool canReorder = l.own && l.uri != "glass:recent" && (!filter || !filter[0]);
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2{10 * S, 0});
@@ -5974,6 +6180,11 @@ static void trackTable(List& l, const char* filter) {
             changedList = true;
         }
         if (removeAt >= 0) { l.tracks.erase(l.tracks.begin() + removeAt); changedList = true; }
+        if (dupFix) {  // « Keep one of each » : on garde la 1re copie
+            std::map<std::string, int> seen;
+            l.tracks.erase(std::remove_if(l.tracks.begin(), l.tracks.end(), [&](const Track& x) { return seen[dupKey(x)]++ > 0; }), l.tracks.end());
+            changedList = true;
+        }
         if (changedList) {
             if (g_plUri == l.uri) {  // la liste en cours change : on retrouve le titre en cours
                 auto it = std::find_if(l.tracks.begin(), l.tracks.end(), [](const Track& x) { return x.uri == g_cur.uri; });
@@ -6759,9 +6970,15 @@ static void mainView() {
         ImGui::SameLine();
         if (ImGui::Button("+ Folder")) g_pick = 2;
     }
-    ImGui::SetCursorScreenPos({std::max(q.x + 420 * S, q.x + tx - 260 * S), q.y + 153 * S});
+    ImGui::SetCursorScreenPos({std::max(q.x + 420 * S, q.x + tx - 380 * S), q.y + 153 * S});
     ImGui::SetNextItemWidth(260 * S);
     ImGui::InputTextWithHint("##f", "Search in list", filter, sizeof filter);
+    ImGui::SameLine();
+    {
+        bool dup = g_dupList == l->uri;
+        if (ImGui::Button(dup ? "All songs" : "Duplicates")) g_dupList = dup ? "" : l->uri;
+        ImGui::SetItemTooltip("Show only the songs that are in this list more than once");
+    }
     ImGui::EndGroup();
     ImGui::SetCursorScreenPos(p + ImVec2{0, hero + 18 * S});
     ImGui::Dummy({0, 0});  // ImGui exige un élément après un déplacement du curseur
@@ -7848,6 +8065,8 @@ void app::initUI() {
     for (int i = 0; i < 2; i++) std::thread(texWorker).detach();
     makeGlowTexture();
     plat::setMediaKeys(g_set.mediaKeys);
+    applyHotkeys();
+    if (g_set.deskBg) plat::setDesktopBg(true);
     setTopmost();
     if (!g_set.logo.empty()) applyLogo();
     {  // période d'Halloween (15 oct. - 1er nov.) : le thème se met tout seul, une fois par an (on peut en changer)
@@ -7888,6 +8107,7 @@ bool app::tick() {
         crossfade();
         if (!g_sp && g_has && !g_loading && !g_failed && plat::audioEnded()) onTrackEnd();
         if (g_spEnded) { g_spEnded = false; onTrackEnd(); }
+        partyTick();
         if (g_sleepAt > 0 && now() >= g_sleepAt) { g_sleepAt = 0; pausePlayback(); g_status = "Sleep timer: playback stopped"; }
         if (g_webOk && !spWebMode() && g_set.source != 2 && !g_wvStarted) startWebView();
         if (g_wvStarted && spWebMode()) stopWebView();  // lecteur officiel seulement s'il sert
@@ -7970,7 +8190,15 @@ void app::onWeb(int id, const std::string& msg) {
 
 void app::media(int cmd) {
     std::lock_guard lk(g_mx);
+    if (cmd > 10) cmd -= 10;  // raccourcis personnalisés (11...) : mêmes actions, plus 4 like et 5 mini-lecteur
     if (cmd == 1) togglePlay(); else if (cmd == 2) step(1); else if (cmd == 3) step(-1);
+    else if (cmd == 4 && g_has) toggleFav(g_cur);
+    else if (cmd == 5) toggleMini();
+}
+
+void app::desktopFrame(ImDrawList* dl, ImVec2 size) {  // fond d'écran animé : le fond ASCII choisi (Saturne sinon)
+    std::lock_guard lk(g_mx);
+    asciiBg(dl, {0, 0}, size, g_set.bg >= 10 ? g_set.bg - 10 : 0, 14 * g_set.asciiSize);
 }
 
 bool app::caption(float x, float y, float w, float) {

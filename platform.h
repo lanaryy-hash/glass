@@ -21,6 +21,8 @@ void wake();  // réveille la boucle principale, depuis n'importe quel thread
 std::string wallpaper();
 std::string httpGet(const std::string& url, const std::string& headers = "");  // headers : "Nom: valeur\r\n..." (ex. une session de compte)
 int httpSend(const std::string& method, const std::string& url, const std::string& headers);  // PUT / DELETE sans corps ; code HTTP (0 = pas de réseau)
+std::string httpPost(const std::string& url, const std::string& body, const std::string& headers);  // POST avec un corps ; la réponse
+void httpStream(const std::string& url, const std::function<bool(const std::string&)>& onLine);    // flux ligne par ligne ; s'arrête si onLine renvoie false ou si la connexion se coupe
 bool download(const std::string& url, const fs::path& to, const std::function<void(int)>& progress);  // progress : %
 fs::path findTool(const char* name);  // yt-dlp, ffmpeg, whisper-cli... ; vide si introuvable
 bool run(const std::vector<std::string>& args, int timeoutMs);  // caché, priorité basse ; true si code 0
@@ -81,6 +83,8 @@ void openUrl(const std::string& url);  // lien ou dossier
 void setAppIcon(const uint8_t* px, int w, int h);  // icône de la fenêtre / barre des tâches / Dock (nullptr = d'origine)
 std::string installUpdate(const fs::path& zip);    // remplace Glass par la version du zip et relance ; "" si OK, sinon l'erreur
 void setMediaKeys(bool on);
+int setHotkeys(const int* hk, int n);  // n raccourcis globaux (modificateurs 1 Ctrl 2 Maj 4 Alt 8 Win, touche ImGuiKey) ; bits = ceux refusés (déjà pris)
+void setDesktopBg(bool on);            // fond animé sur le bureau, derrière les icônes (Windows)
 void setStartup(bool on);
 void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
 void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image);  // notification « nouveau titre » (image : pochette http...)
@@ -107,7 +111,8 @@ bool tick();      // travail de la boucle (lecture, fin de titre...) ; true si u
 void frame();     // construit l'interface (entre NewFrame et Render)
 void dropped(const std::vector<fs::path>& paths);
 void onWeb(int id, const std::string& msg);  // msg {"t":"hidden"} : l'utilisateur a fermé la fenêtre de connexion
-void media(int cmd);  // 1 lecture/pause, 2 suivant, 3 précédent
+void media(int cmd);
+void desktopFrame(ImDrawList* dl, ImVec2 size);  // dessine le fond animé du bureau  // 1 lecture/pause, 2 suivant, 3 précédent
 bool caption(float x, float y, float w, float h);  // zone qui déplace la fenêtre
 bool mini();
 bool trayOn();

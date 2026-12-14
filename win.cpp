@@ -104,6 +104,44 @@ int plat::httpSend(const std::string& method, const std::string& url, const std:
     return (int)code;
 }
 
+std::string plat::httpPost(const std::string& url, const std::string& body, const std::string& headers) {
+    wchar_t host[256], path[2048], extra[4096];
+    URL_COMPONENTSW u{sizeof u};
+    u.lpszHostName = host; u.dwHostNameLength = 256; u.lpszUrlPath = path; u.dwUrlPathLength = 2048; u.lpszExtraInfo = extra; u.dwExtraInfoLength = 4096;
+    std::wstring wurl = widen(url);
+    std::string out;
+    if (!InternetCrackUrlW(wurl.c_str(), 0, 0, &u)) return out;
+    std::wstring target = std::wstring(path) + extra, wh = widen(headers);
+    HINTERNET net = InternetOpenW(L"Glass", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    HINTERNET con = net ? InternetConnectW(net, host, u.nPort, nullptr, nullptr, INTERNET_SERVICE_HTTP, 0, 0) : nullptr;
+    HINTERNET req = con ? HttpOpenRequestW(con, L"POST", target.c_str(), nullptr, nullptr, nullptr,
+                                           (u.nScheme == INTERNET_SCHEME_HTTPS ? INTERNET_FLAG_SECURE : 0) | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES, 0) : nullptr;
+    if (req && HttpSendRequestW(req, wh.empty() ? nullptr : wh.c_str(), wh.empty() ? 0 : (DWORD)-1L, (LPVOID)body.data(), (DWORD)body.size())) {
+        char buf[16384]; DWORD n;
+        while (InternetReadFile(req, buf, sizeof buf, &n) && n) out.append(buf, n);
+    }
+    for (HINTERNET x : {req, con, net}) if (x) InternetCloseHandle(x);
+    return out;
+}
+
+void plat::httpStream(const std::string& url, const std::function<bool(const std::string&)>& onLine) {
+    HINTERNET net = InternetOpenW(L"Glass", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    DWORD to = 120000;  // le relais envoie un signe de vie toutes les 45 s
+    if (net) InternetSetOptionW(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+    HINTERNET h = net ? InternetOpenUrlW(net, widen(url).c_str(), nullptr, 0, INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES, 0) : nullptr;
+    std::string buf;
+    char b[8192];
+    DWORD avail = 0, n = 0;
+    bool go = true;
+    while (go && h && InternetQueryDataAvailable(h, &avail, 0, 0) && avail) {  // attend qu'il arrive quelque chose
+        if (!InternetReadFile(h, b, std::min<DWORD>(avail, sizeof b), &n) || !n) break;
+        buf.append(b, n);
+        for (size_t e; go && (e = buf.find('\n')) != std::string::npos;) { go = onLine(buf.substr(0, e)); buf.erase(0, e + 1); }
+    }
+    if (h) InternetCloseHandle(h);
+    if (net) InternetCloseHandle(net);
+}
+
 bool plat::download(const std::string& url, const fs::path& path, const std::function<void(int)>& progress) {
     HINTERNET net = InternetOpenW(L"Glass", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
     HINTERNET h = net ? InternetOpenUrlW(net, widen(url).c_str(), nullptr, 0, INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD, 0) : nullptr;
@@ -720,6 +758,36 @@ void plat::setMediaKeys(bool on) {
     RegisterHotKey(g_hwnd, 3, 0, VK_MEDIA_PREV_TRACK);
 }
 
+static UINT vkOf(int k) {  // touche ImGui -> touche Windows
+    if (k >= ImGuiKey_A && k <= ImGuiKey_Z) return 'A' + (k - ImGuiKey_A);
+    if (k >= ImGuiKey_0 && k <= ImGuiKey_9) return '0' + (k - ImGuiKey_0);
+    if (k >= ImGuiKey_F1 && k <= ImGuiKey_F24) return VK_F1 + (k - ImGuiKey_F1);
+    if (k >= ImGuiKey_Keypad0 && k <= ImGuiKey_Keypad9) return VK_NUMPAD0 + (k - ImGuiKey_Keypad0);
+    switch (k) {
+    case ImGuiKey_Space: return VK_SPACE; case ImGuiKey_Enter: return VK_RETURN; case ImGuiKey_Tab: return VK_TAB; case ImGuiKey_Backspace: return VK_BACK;
+    case ImGuiKey_LeftArrow: return VK_LEFT; case ImGuiKey_RightArrow: return VK_RIGHT; case ImGuiKey_UpArrow: return VK_UP; case ImGuiKey_DownArrow: return VK_DOWN;
+    case ImGuiKey_PageUp: return VK_PRIOR; case ImGuiKey_PageDown: return VK_NEXT; case ImGuiKey_Home: return VK_HOME; case ImGuiKey_End: return VK_END;
+    case ImGuiKey_Insert: return VK_INSERT; case ImGuiKey_Delete: return VK_DELETE; case ImGuiKey_Pause: return VK_PAUSE; case ImGuiKey_ScrollLock: return VK_SCROLL;
+    case ImGuiKey_Comma: return VK_OEM_COMMA; case ImGuiKey_Period: return VK_OEM_PERIOD; case ImGuiKey_Minus: return VK_OEM_MINUS; case ImGuiKey_Equal: return VK_OEM_PLUS;
+    case ImGuiKey_Semicolon: return VK_OEM_1; case ImGuiKey_Slash: return VK_OEM_2; case ImGuiKey_GraveAccent: return VK_OEM_3; case ImGuiKey_LeftBracket: return VK_OEM_4;
+    case ImGuiKey_Backslash: return VK_OEM_5; case ImGuiKey_RightBracket: return VK_OEM_6; case ImGuiKey_Apostrophe: return VK_OEM_7;
+    case ImGuiKey_KeypadAdd: return VK_ADD; case ImGuiKey_KeypadSubtract: return VK_SUBTRACT; case ImGuiKey_KeypadMultiply: return VK_MULTIPLY; case ImGuiKey_KeypadDivide: return VK_DIVIDE;
+    }
+    return 0;
+}
+
+int plat::setHotkeys(const int* hk, int n) {  // id 11, 12... : WM_HOTKEY -> app::media
+    int bad = 0;
+    for (int i = 0; i < n; i++) {
+        UnregisterHotKey(g_hwnd, 11 + i);
+        UINT vk = vkOf(hk[i * 2 + 1]), m = hk[i * 2];
+        if (!vk) continue;
+        UINT mods = MOD_NOREPEAT | (m & 1 ? MOD_CONTROL : 0) | (m & 2 ? MOD_SHIFT : 0) | (m & 4 ? MOD_ALT : 0) | (m & 8 ? MOD_WIN : 0);
+        if (!RegisterHotKey(g_hwnd, 11 + i, mods, vk)) bad |= 1 << i;
+    }
+    return bad;
+}
+
 void plat::setStartup(bool on) {
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_SET_VALUE, &k)) return;
@@ -958,6 +1026,75 @@ static HWND findGlassOf(const wchar_t* exe) {  // fenêtre (même cachée près 
 // ---------- fenêtre sans bordure + DirectX 11 ----------
 static ID3D11DeviceContext* g_ctx;
 static IDXGISwapChain* g_swap;
+
+// ---------- fond d'écran animé : une fenêtre glissée derrière les icônes du bureau (WorkerW), dessinée ~30 fois par seconde ----------
+static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; } g_desk;
+static HWND deskParent() {
+    HWND progman = FindWindowW(L"Progman", nullptr);
+    if (!progman) return nullptr;
+    SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1, SMTO_NORMAL, 1000, nullptr);  // demande à l'Explorateur la couche entre l'image du bureau et les icônes
+    HWND worker = nullptr;
+    EnumWindows([](HWND top, LPARAM lp) -> BOOL {
+        if (FindWindowExW(top, nullptr, L"SHELLDLL_DefView", nullptr)) *(HWND*)lp = FindWindowExW(nullptr, top, L"WorkerW", nullptr);
+        return TRUE;
+    }, (LPARAM)&worker);
+    if (!worker) worker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);  // Windows 11 récent : elle est dans Progman
+    return worker ? worker : progman;
+}
+void plat::setDesktopBg(bool on) {
+    if (g_desk.hwnd) {
+        if (g_desk.rtv) g_desk.rtv->Release();
+        if (g_desk.swap) g_desk.swap->Release();
+        DestroyWindow(g_desk.hwnd);
+        g_desk = {};
+        std::wstring wall = widen(plat::wallpaper());  // l'image du bureau revient
+        SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wall.c_str(), 0);
+    }
+    if (!on || !g_dev) return;
+    HWND parent = deskParent();
+    if (!parent) return;
+    static bool reg = [] { WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"GlassDesktop"; return RegisterClassW(&wc) != 0; }();
+    (void)reg;
+    RECT r;
+    GetClientRect(parent, &r);
+    g_desk.w = std::max(1L, r.right); g_desk.h = std::max(1L, r.bottom);
+    g_desk.hwnd = CreateWindowExW(0, L"GlassDesktop", L"", WS_CHILD | WS_VISIBLE, 0, 0, g_desk.w, g_desk.h, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_desk.hwnd) return;
+    IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; IDXGIFactory* f = nullptr;
+    if (SUCCEEDED(g_dev->QueryInterface(IID_PPV_ARGS(&dd))) && SUCCEEDED(dd->GetAdapter(&ad)) && SUCCEEDED(ad->GetParent(IID_PPV_ARGS(&f)))) {
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferCount = 2; sd.BufferDesc.Width = g_desk.w; sd.BufferDesc.Height = g_desk.h; sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = g_desk.hwnd; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        f->CreateSwapChain(g_dev, &sd, &g_desk.swap);
+    }
+    for (IUnknown* x : {(IUnknown*)f, (IUnknown*)ad, (IUnknown*)dd}) if (x) x->Release();
+    ID3D11Texture2D* bb = nullptr;
+    if (g_desk.swap && SUCCEEDED(g_desk.swap->GetBuffer(0, IID_PPV_ARGS(&bb)))) { g_dev->CreateRenderTargetView(bb, nullptr, &g_desk.rtv); bb->Release(); }
+}
+static void deskRender() {  // une liste de dessin à part, rendue dans la fenêtre du bureau (même si Glass est réduit)
+    if (!g_desk.rtv || ImGui::GetFrameCount() == 0) return;
+    double t = nowS();
+    if (t - g_desk.last < 1 / 30.0) return;
+    g_desk.last = t;
+    static ImDrawList* dl = new ImDrawList(ImGui::GetDrawListSharedData());
+    ImVec2 size{(float)g_desk.w, (float)g_desk.h};
+    dl->_ResetForNewFrame();
+    dl->PushTexture(ImGui::GetIO().Fonts->TexRef);
+    dl->PushClipRect({0, 0}, size);
+    app::desktopFrame(dl, size);
+    dl->PopClipRect();
+    dl->PopTexture();
+    ImDrawData dd;
+    dd.Valid = true; dd.CmdListsCount = 1; dd.CmdLists.push_back(dl);
+    dd.TotalVtxCount = dl->VtxBuffer.Size; dd.TotalIdxCount = dl->IdxBuffer.Size;
+    dd.DisplayPos = {0, 0}; dd.DisplaySize = size; dd.FramebufferScale = {1, 1};
+    dd.Textures = &ImGui::GetPlatformIO().Textures;
+    const float clear[4] = {0, 0, 0, 1};
+    g_ctx->OMSetRenderTargets(1, &g_desk.rtv, nullptr);
+    g_ctx->ClearRenderTargetView(g_desk.rtv, clear);
+    ImGui_ImplDX11_RenderDrawData(&dd);
+    g_desk.swap->Present(0, 0);
+}
 static ID3D11RenderTargetView* g_rtv;
 static UINT g_resizeW, g_resizeH;
 
@@ -1155,6 +1292,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         int t = app::timeoutMs(visible, GetForegroundWindow() == g_hwnd);
         if (visible && nowS() - g_lastInput < 1.0) t = t < 0 ? 15 : std::min(t, 15);  // survol : fluide, plafonné à ~60 images/s
         if (visible && g_resizeW) t = 15;
+        if (g_desk.hwnd) t = t < 0 ? 33 : std::min(t, 33);  // fond d'écran animé : ~30 images/s
         // On ne redessine que pour : nos propres messages (souris, clavier, peinture), un réveil (WM_APP) ou le délai écoulé.
         // Le lecteur web poste beaucoup de messages internes sur ce thread : ils ne doivent pas déclencher d'image.
         bool redraw = MsgWaitForMultipleObjectsEx(0, nullptr, t < 0 ? INFINITE : (DWORD)t, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT;
@@ -1170,6 +1308,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             }
         }
         if (done) break;
+        deskRender();
         if (app::tick()) continue;  // une boîte de dialogue s'est ouverte
         if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd) || !(redraw || g_resizeW)) continue;
         if (g_resizeW) {
@@ -1188,6 +1327,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     showTray(false);
+    plat::setDesktopBg(false);  // l'image du bureau revient
     if (g_engIn) CloseHandle(g_engIn);  // le moteur s'arrête seul
     ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); ImGui::DestroyContext();
     g_mf->Shutdown();
