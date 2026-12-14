@@ -58,6 +58,8 @@ struct Settings {
     bool notify = true;                          // notification au changement de titre, quand Glass n'est pas devant
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
+    int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso)
+    float asciiSize = 1, asciiSpeed = 1, asciiAlpha = 1, asciiCustom[3] = {1, 1, 1};
     int seenVersion = 0;                         // dernière version dont les nouveautés ont été montrées
     bool apple = false;                          // compte Apple Music connecté (page music.apple.com lancée au démarrage)
     std::string logo;                            // image choisie comme logo de Glass ("" = logo d'origine)
@@ -210,7 +212,8 @@ static bool isAlbum(const std::string& uri) { return uri.rfind("spotify:album", 
 // ---------- persistance ----------
 static void saveSettings() {
     auto& s = g_set;
-    json j = {{"bg", s.bg}, {"prefetch", s.prefetch}, {"lyricsSize", s.lyricsSize}, {"source2", s.source}, {"density", s.density},
+    json j = {{"asciiChars", s.asciiChars}, {"asciiColor", s.asciiColor}, {"asciiSize", s.asciiSize}, {"asciiSpeed", s.asciiSpeed}, {"asciiAlpha", s.asciiAlpha},
+              {"asciiCustom", {s.asciiCustom[0], s.asciiCustom[1], s.asciiCustom[2]}}, {"bg", s.bg}, {"prefetch", s.prefetch}, {"lyricsSize", s.lyricsSize}, {"source2", s.source}, {"density", s.density},
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
@@ -227,6 +230,10 @@ static void loadSettings() {
     if (!j.is_object()) return;
     auto& s = g_set;
     auto get = [&](const char* k, auto& v) { if (j.contains(k) && !j[k].is_null()) try { v = j[k].get<std::decay_t<decltype(v)>>(); } catch (...) {} };
+    get("asciiChars", s.asciiChars); get("asciiColor", s.asciiColor); get("asciiSize", s.asciiSize); get("asciiSpeed", s.asciiSpeed); get("asciiAlpha", s.asciiAlpha);
+    if (j.contains("asciiCustom") && j["asciiCustom"].is_array() && j["asciiCustom"].size() == 3) for (int i = 0; i < 3; i++) s.asciiCustom[i] = j["asciiCustom"][i].get<float>();
+    s.asciiChars = std::clamp(s.asciiChars, 0, 3); s.asciiColor = std::clamp(s.asciiColor, 0, 3);
+    s.asciiSize = std::clamp(s.asciiSize, 0.5f, 2.f); s.asciiSpeed = std::clamp(s.asciiSpeed, 0.f, 3.f); s.asciiAlpha = std::clamp(s.asciiAlpha, 0.1f, 1.f);
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
@@ -3298,8 +3305,8 @@ static ImVec4 hsv(float h, float s, float v) { ImVec4 c{0, 0, 0, 1}; ImGui::Colo
 static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14) {  // px : taille des caractères (aperçus : plus petits)  // kind : 0 nébuleuse, 1 étoiles, 2 pluie, 3 plasma
     static const char ramp[] = " .`:-=+*#%@";
     const int nr = (int)sizeof ramp - 2;
-    float t = g_set.animations ? (float)ImGui::GetTime() : 0;
-    if (g_set.animations) g_animBg = true;
+    float t = g_set.animations ? (float)ImGui::GetTime() * g_set.asciiSpeed : 0;
+    if (g_set.animations && g_set.asciiSpeed > 0) g_animBg = true;
     ImFont* f = ImGui::GetFont();
     float sz = px * S, cw = std::max(4.f, f->CalcTextSizeA(sz, FLT_MAX, 0, "#").x), chh = sz * 1.1f;
     int cols = (int)((b.x - a.x) / cw) + 1, rows = (int)((b.y - a.y) / chh) + 1;
@@ -3307,12 +3314,34 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
     ImVec4 ac = acc();
     ImGui::ColorConvertRGBtoHSV(ac.x, ac.y, ac.z, h0, s0, v0);
     float sa = std::min(s0, 0.8f);  // tout suit l'accent : sa teinte et sa saturation (accent gris -> fond gris)
+    static const float effHue[] = {0.11f, 0.6f, 0.36f, 0.85f, 0.05f, 0.58f, 0.75f, 0.42f, 0.08f, 0.98f, 0.85f, 0.9f, 0.08f, 0.5f};  // « couleurs de l'effet » : la couleur naturelle de chaque style
+    if (g_set.asciiColor == 1) { h0 = effHue[kind % 14]; sa = 0.75f; }
+    else if (g_set.asciiColor == 2) sa = 0;
+    else if (g_set.asciiColor == 3) { ImGui::ColorConvertRGBtoHSV(g_set.asciiCustom[0], g_set.asciiCustom[1], g_set.asciiCustom[2], h0, s0, v0); sa = std::min(s0, 0.8f); }
     dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
                                 ImGui::GetColorU32(hsv(h0, sa, 0.03f)), ImGui::GetColorU32(hsv(h0, sa, 0.04f)));
     auto put = [&](int x, int y, char c, ImVec4 col) {
         if (c == ' ' || col.w <= 0.02f) return;
-        char s2[2] = {c, 0};
-        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + 1);
+        col.w *= g_set.asciiAlpha;
+        char s2[4] = {c, 0, 0, 0};
+        int n = 1;
+        auto utf8 = [&](unsigned cp) { s2[0] = (char)(0xE0 | (cp >> 12)); s2[1] = (char)(0x80 | ((cp >> 6) & 63)); s2[2] = (char)(0x80 | (cp & 63)); n = 3; };
+        if (g_set.asciiChars == 1) utf8(0xFF66 + (unsigned)(hash2(x * 3 + c, y * 7 + (int)(t * 1.5f)) * 56) % 56);  // katakana demi-largeur (façon Matrix)
+        else if (g_set.asciiChars == 2) s2[0] = hash2(x + c, y + (int)(t * 2)) > 0.5f ? '1' : '0';
+        else if (g_set.asciiChars == 3) utf8(col.w < 0.3f ? 0x2591 : col.w < 0.55f ? 0x2592 : col.w < 0.8f ? 0x2593 : 0x2588);  // ░ ▒ ▓ █
+        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + n);
+    };
+    auto putU = [&](int x, int y, unsigned cp, ImVec4 col) {  // caractère Unicode sur 3 octets (katakana)
+        col.w *= g_set.asciiAlpha;
+        char u[3] = {(char)(0xE0 | (cp >> 12)), (char)(0x80 | ((cp >> 6) & 63)), (char)(0x80 | (cp & 63))};
+        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), u, u + 3);
+    };
+    auto star = [&](int x, int y, float p) {  // étoile qui scintille (p : rareté)
+        if (hash2(x * 7 + 3, y * 13 + 1) <= p) return false;
+        float tw = 0.5f + 0.5f * sinf(t * 2.3f + hash2(x, y) * 40);
+        ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.25f + 0.5f * tw;
+        put(x, y, tw > 0.75f ? '*' : '.', c);
+        return true;
     };
     if (kind == 0) {  // Saturne : planète éclairée de côté, anneaux inclinés (derrière / devant), petite galaxie spirale au loin, étoiles
         float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.2f;
@@ -3400,7 +3429,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
                 put(x, y, c, col);
             }
         }
-    } else {  // plasma : vagues de sinus, teinte qui tourne
+    } else if (kind == 3) {  // plasma : vagues de sinus
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
             float fx = x * 0.6f, fy = y;
             float v = sinf(fx * 0.12f + t * 0.7f) + sinf(fy * 0.16f - t * 0.9f) + sinf((fx + fy) * 0.07f + t * 0.5f)
@@ -3412,6 +3441,226 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14)
             c.w = 0.2f + 0.55f * e;
             put(x, y, ramp[1 + (int)(e * (nr - 1))], c);
         }
+    } else if (kind == 4) {  // feu : flammes de bruit qui montent, cœur plus clair en bas
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float yy = (float)y / rows;
+            float f = std::clamp(fbm(x * 0.09f, y * 0.11f + t * 1.8f) * 1.35f * yy * yy * 1.7f - 0.22f, 0.f, 1.f);
+            if (f <= 0.02f) continue;
+            ImVec4 c = hsv(h0, sa * (1 - 0.65f * f), 0.35f + 0.65f * f); c.w = 0.25f + 0.7f * f;
+            put(x, y, ramp[1 + (int)(f * (nr - 1))], c);
+        }
+    } else if (kind == 5) {  // océan de nuit : lune, étoiles, vagues en perspective, reflet de la lune
+        float W = b.x - a.x, H = b.y - a.y, hz = rows * 0.42f, mr = std::min(W, H) * 0.09f;
+        ImVec2 mc{W * 0.72f, H * 0.2f};
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
+            if (y < hz) {
+                float dx = px - mc.x, dy = py - mc.y, d = sqrtf(dx * dx + dy * dy) / mr;
+                if (d < 1) {  // lune avec cratères
+                    float v = std::clamp(0.75f + 0.25f * (-dx / mr) - 0.25f * (fbm(px * 0.05f, py * 0.05f) > 0.6f), 0.f, 1.f);
+                    ImVec4 c = hsv(h0, sa * 0.2f, 0.6f + 0.4f * v); put(x, y, ramp[nr - 2 + (v > 0.7f)], c);
+                } else if (d < 1.6f) { ImVec4 c = hsv(h0, sa * 0.4f, 1); c.w = 0.25f * (1.6f - d); put(x, y, '.', c); }
+                else if (hash2(x * 5 + 1, y * 11) > 0.99f) { float tw = 0.5f + 0.5f * sinf(t * 2 + hash2(x, y) * 30); ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.3f + 0.5f * tw; put(x, y, tw > 0.7f ? '*' : '.', c); }
+                continue;
+            }
+            float z = (y - hz) / (rows - hz);  // 0 au loin, 1 tout près
+            float w = sinf(x * (0.5f - 0.38f * z) + t * (0.8f + z) + z * 24 + sinf(x * 0.05f + t * 0.3f) * 2);
+            float refl = std::max(0.f, 1 - fabsf(px - mc.x) / (mr * (0.6f + 2.5f * z))) * (0.5f + 0.5f * w);
+            float v = std::clamp((0.5f + 0.5f * w) * (0.25f + 0.5f * z) + refl * 0.8f, 0.f, 1.f);
+            if (v < 0.12f) continue;
+            ImVec4 c = hsv(h0, sa * (1 - refl * 0.7f), 0.3f + 0.7f * v); c.w = 0.25f + 0.65f * v;
+            put(x, y, w > 0.6f ? '~' : w > 0 ? '-' : w > -0.5f ? '_' : '.', c);
+        }
+    } else if (kind == 6) {  // tunnel sans fin : damier qui file vers toi
+        float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H);
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float dx = (x + 0.5f) * cw - W * (0.5f + 0.05f * sinf(t * 0.5f)), dy = (y + 0.5f) * chh - H * (0.5f + 0.05f * cosf(t * 0.4f));
+            float r = sqrtf(dx * dx + dy * dy) / M + 0.001f;
+            float u = 0.35f / r + t * 0.9f, v = atan2f(dy, dx) / 3.14159f * 6 + t * 0.15f;
+            bool chk = (((int)floorf(u * 3) + (int)floorf(v)) & 1) != 0;
+            float f = std::clamp(r * 1.6f, 0.f, 1.f);  // centre sombre (au loin)
+            if (f < 0.08f) continue;
+            ImVec4 c = hsv(h0, sa * (chk ? 0.5f : 1), (chk ? 0.9f : 0.45f) * f); c.w = 0.2f + 0.7f * f;
+            put(x, y, chk ? (f > 0.6f ? '#' : '+') : (f > 0.6f ? ':' : '.'), c);
+        }
+    } else if (kind == 7) {  // aurore boréale : rideaux de lumière qui ondulent, rayons verticaux, étoiles
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float top = rows * (0.22f + 0.1f * sinf(x * 0.06f + t * 0.4f) + 0.05f * sinf(x * 0.17f - t * 0.7f));
+            float L = rows * 0.35f, f = 0;
+            if (y >= top) f = expf(-(y - top) / L * 3) * (0.55f + 0.45f * sinf(x * 0.35f + t * 1.5f + sinf(x * 0.05f) * 3));
+            else f = std::max(0.f, 1 - (top - y) / 2.f) * 0.6f;
+            if (f < 0.08f) {
+                if (hash2(x * 3 + 7, y * 17) > 0.993f) { float tw = 0.5f + 0.5f * sinf(t * 2.2f + hash2(x, y) * 30); ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.25f + 0.5f * tw; put(x, y, tw > 0.7f ? '*' : '.', c); }
+                continue;
+            }
+            f = std::min(f, 1.f);
+            ImVec4 c = hsv(h0 + (y - top) / rows * 0.04f, sa * (1.1f - 0.4f * f), 0.35f + 0.65f * f); c.w = 0.2f + 0.7f * f;
+            put(x, y, f > 0.75f ? '|' : f > 0.5f ? '!' : f > 0.3f ? ':' : '.', c);
+        }
+    } else if (kind == 8) {  // donut : le tore ASCII qui tourne (éclairage par point)
+        static std::vector<float> zb;
+        static std::vector<char> cb;
+        zb.assign((size_t)cols * rows, 0); cb.assign((size_t)cols * rows, 0);
+        float W = b.x - a.x, H = b.y - a.y, A = t * 0.8f, B = t * 0.4f;
+        float cA = cosf(A), sA = sinf(A), cB = cosf(B), sB = sinf(B);
+        const float R1 = 1, R2 = 2, K2 = 5, K1 = std::min(W, H) * K2 * 0.33f / (R1 + R2);
+        static const char lum[] = ".,-~:;=!*#$@";
+        float st = std::clamp(cw / K1 * 6, 0.01f, 0.08f);  // pas : assez fin pour remplir chaque case
+        for (float th = 0; th < 6.2832f; th += st * 3) {
+            float ct = cosf(th), sth = sinf(th);
+            for (float ph = 0; ph < 6.2832f; ph += st) {
+                float cp = cosf(ph), sp = sinf(ph);
+                float cx = R2 + R1 * ct, cy = R1 * sth;
+                float X = cx * (cB * cp + sA * sB * sp) - cy * cA * sB, Y = cx * (sB * cp - sA * cB * sp) + cy * cA * cB;
+                float Z = K2 + cA * cx * sp + cy * sA, ooz = 1 / Z;
+                int xp = (int)((W / 2 + K1 * ooz * X) / cw), yp = (int)((H / 2 - K1 * ooz * Y) / chh);
+                if (xp < 0 || yp < 0 || xp >= cols || yp >= rows) continue;
+                float Lm = cp * ct * sB - cA * ct * sp - sA * sth + cB * (cA * sth - ct * sA * sp);
+                size_t k = (size_t)yp * cols + xp;
+                if (ooz > zb[k]) { zb[k] = ooz; cb[k] = (char)(1 + std::clamp((int)(std::max(Lm, 0.f) * 8), 0, 11)); }
+            }
+        }
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            int l = cb[(size_t)y * cols + x];
+            if (!l) continue;
+            float v = (l - 1) / 11.f;
+            ImVec4 c = hsv(h0, sa * (1 - 0.6f * v), 0.35f + 0.65f * v); c.w = 0.35f + 0.6f * v;
+            put(x, y, lum[l - 1], c);
+        }
+    } else if (kind == 9) {  // Fuji : soleil rouge, mont Fuji enneigé, lac qui le reflète, pétales de sakura qui tombent
+        float W = b.x - a.x, H = b.y - a.y, hor = H * 0.72f, peak = H * 0.36f, sr = std::min(W, H) * 0.2f;
+        ImVec2 sc{W * 0.5f, H * 0.36f};
+        auto mtop = [&](float px) { float u = std::min(1.f, fabsf(px - W * 0.5f) / (W * 0.42f)); return u < 0.04f ? peak : peak + powf((u - 0.04f) / 0.96f, 0.75f) * (hor - peak); };
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
+            if (py > hor) {  // lac : vagues, reflet du soleil et de la montagne
+                float z = (py - hor) / (H - hor), ry = hor - (py - hor);  // point reflété
+                float w = sinf(x * (0.45f - 0.3f * z) + t * (0.7f + z) + z * 20);
+                if (ry > mtop(px)) { if (w > 0.2f) { ImVec4 c = hsv(h0, sa * 0.6f, 0.35f); c.w = 0.45f; put(x, y, '~', c); } continue; }
+                float dx = px - sc.x, dy = ry - sc.y;
+                if (dx * dx + dy * dy < sr * sr && w > -0.3f) { ImVec4 c = hsv(h0, sa, 0.7f); c.w = 0.55f; put(x, y, w > 0.5f ? '=' : '-', c); continue; }
+                if (w > 0.75f) { ImVec4 c = hsv(h0, sa * 0.4f, 0.5f); c.w = 0.3f; put(x, y, '-', c); }
+                continue;
+            }
+            float mt = mtop(px);
+            if (py >= mt) {  // montagne : neige au sommet (bord irrégulier), flanc gauche éclairé
+                float snow = peak + (hor - peak) * (0.3f + 0.08f * sinf(px * 0.05f) + 0.06f * (hash2(x, 5) - 0.5f));
+                bool lit = px < W * 0.5f;
+                if (py < snow) { ImVec4 c = hsv(h0, sa * 0.1f, lit ? 1.f : 0.75f); put(x, y, lit ? '#' : '%', c); }
+                else { ImVec4 c = hsv(h0, sa * 0.7f, lit ? 0.45f : 0.28f); put(x, y, lit ? '/' : ':', c); }
+                continue;
+            }
+            float dx = px - sc.x, dy = py - sc.y;
+            if (dx * dx + dy * dy < sr * sr) { ImVec4 c = hsv(h0, std::max(sa, 0.2f), 1); c.w = 0.85f; put(x, y, '@', c); continue; }
+            if (fabsf(py - H * (0.2f + 0.05f * sinf(px * 0.01f + t * 0.1f))) < chh * 0.6f && fbm(px * 0.01f + t * 0.05f, 3) > 0.5f) { ImVec4 c = hsv(h0, sa * 0.2f, 0.8f); c.w = 0.35f; put(x, y, '~', c); continue; }  // nuage fin
+            star(x, y, 0.994f);
+        }
+        for (int i = 0; i < 70; i++) {  // pétales de sakura
+            float sp = 0.5f + hash2(i, 41);
+            float px = fmodf(hash2(i, 42) * W + t * 28 * sp + sinf(t * 1.3f + i) * 18 + W * 10, W), py = fmodf(hash2(i, 43) * H + t * 36 * sp, H);
+            ImVec4 c = hsv(h0 + 0.02f, sa * 0.45f, 1); c.w = 0.55f + 0.4f * hash2(i, 44);
+            put((int)(px / cw), (int)(py / chh), i % 3 ? '*' : 'o', c);
+        }
+    } else if (kind == 10) {  // Neo Tokyo : deux rangées d'immeubles, fenêtres qui s'allument, enseignes en katakana, pluie, voitures volantes
+        float W = b.x - a.x, H = b.y - a.y;
+        for (int layer = 0; layer < 2; layer++) {
+            int x = 0, bi = 0;
+            while (x < cols) {
+                int bw = 4 + (int)(hash2(bi, 11 + layer * 50) * 9);
+                float hh = rows * (layer ? 0.3f + 0.45f * hash2(bi, 12) : 0.45f + 0.35f * hash2(bi, 13 + layer));
+                int top = rows - (int)hh;
+                for (int yy = std::max(top, 0); yy < rows; yy++) for (int xx = x; xx < std::min(x + bw, cols); xx++) {
+                    bool edge = xx == x || xx == x + bw - 1 || yy == top;
+                    float on = hash2(xx * 3 + layer, yy * 5 + (int)(t * 0.15f + hash2(xx, yy) * 9));
+                    if (edge) { ImVec4 c = hsv(h0, sa * 0.6f, layer ? 0.55f : 0.3f); c.w = layer ? 0.7f : 0.35f; put(xx, yy, yy == top ? '_' : '|', c); }
+                    else if ((xx - x) % 2 == 1 && yy % 2 == 0 && on > 0.45f) { ImVec4 c = hsv(h0 + (on > 0.9f ? 0.1f : 0), sa * (on > 0.9f ? 1 : 0.35f), layer ? 0.95f : 0.5f); c.w = layer ? 0.8f : 0.35f; put(xx, yy, layer ? '#' : '=', c); }
+                }
+                if (layer && bw >= 6 && hash2(bi, 14) > 0.45f) {  // enseigne verticale en katakana, qui clignote
+                    int sx = x + bw / 2, sy = top + 2;
+                    bool blink = sinf(t * (1.5f + hash2(bi, 15) * 3) + bi) > -0.6f;
+                    for (int k = 0; k < 5 && sy + k < rows; k++) { ImVec4 c = hsv(h0 + 0.5f * (bi % 2), std::max(sa, 0.5f), blink ? 1 : 0.4f); c.w = 0.95f; putU(sx, sy + k, 0xFF66 + (unsigned)(hash2(bi, k) * 56), c); }
+                }
+                x += bw + (int)(hash2(bi, 16) * 2); bi++;
+            }
+        }
+        for (int i = 0; i < 6; i++) {  // voitures volantes
+            float sp = (i % 2 ? 1 : -1) * (40 + 60 * hash2(i, 21));
+            float px = fmodf(hash2(i, 22) * W + t * sp + W * 100, W + 60) - 30, py = H * (0.12f + 0.3f * hash2(i, 23));
+            ImVec4 c = hsv(h0 + 0.5f, std::max(sa, 0.5f), 1);
+            put((int)(px / cw), (int)(py / chh), sp > 0 ? '>' : '<', c); c.w = 0.4f; put((int)(px / cw) + (sp > 0 ? -1 : 1), (int)(py / chh), '-', c);
+        }
+        for (int i = 0; i < 160; i++) {  // pluie en biais
+            float px = fmodf(hash2(i, 31) * W + t * 60, W), py = fmodf(hash2(i, 32) * H + t * 420 * (0.7f + 0.6f * hash2(i, 33)), H);
+            ImVec4 c = hsv(h0, sa * 0.3f, 0.8f); c.w = 0.25f;
+            put((int)(px / cw), (int)(py / chh), '/', c);
+        }
+    } else if (kind == 11) {  // synthwave : soleil rayé qui se couche, grille en perspective qui défile
+        float W = b.x - a.x, H = b.y - a.y, hor = H * 0.58f, sr = std::min(W, H) * 0.24f;
+        ImVec2 sc{W * 0.5f, hor - sr * 0.35f};
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
+            if (py < hor) {
+                float dx = px - sc.x, dy = py - sc.y;
+                if (dx * dx + dy * dy < sr * sr) {
+                    float k = (py - (sc.y - sr)) / (2 * sr);  // 0 en haut, 1 en bas
+                    if (k > 0.45f && sinf(py * 0.35f / S - t * 3) > 0.2f + (1 - k) * 0.6f) continue;  // rayures qui descendent
+                    ImVec4 c = hsv(h0 - 0.08f * k, std::max(sa, 0.3f) * (0.6f + 0.4f * k), 1); c.w = 0.9f;
+                    put(x, y, k < 0.5f ? '@' : '#', c); continue;
+                }
+                float m = hor - (sin(px * 0.01f) * 0.5f + 0.5f) * H * 0.06f - fbm(px * 0.02f, 1) * H * 0.05f;  // montagnes au loin
+                if (py > m) { ImVec4 c = hsv(h0 + 0.5f, sa * 0.6f, 0.35f); put(x, y, '^', c); continue; }
+                star(x, y, 0.993f);
+                continue;
+            }
+            float z = (py - hor) / (H - hor) + 0.02f;
+            float depth = 1 / z, gx = (px - W * 0.5f) / (W * z);
+            bool hl = fmodf(depth * 0.6f + t * 1.2f, 1.f) < 0.12f * (0.4f + z);
+            bool vl = fabsf(fmodf(gx * 6 + 100.5f, 1.f) - 0.5f) < 0.05f / (z * 3 + 0.2f) + 0.02f;
+            if (!hl && !vl) continue;
+            ImVec4 c = hsv(h0 + 0.5f * (hl && !vl), std::max(sa, 0.3f), 0.4f + 0.6f * z); c.w = 0.3f + 0.7f * z;
+            put(x, y, hl ? (vl ? '+' : '-') : gx < -0.02f ? '/' : gx > 0.02f ? '\\' : '|', c);
+        }
+    } else if (kind == 12) {  // trou noir : disque d'accrétion qui tourbillonne, anneau de photons, disque arrière courbé par-dessus
+        float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H);
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float dx = ((x + 0.5f) * cw - W * 0.5f) / M, dy = ((y + 0.5f) * chh - H * 0.5f) / M;
+            float r = sqrtf(dx * dx + dy * dy);
+            if (r < 0.11f) continue;  // l'horizon : noir
+            float tilt = 0.18f, rx = dx * 0.98f + dy * 0.2f, ry = -dx * 0.2f + dy * 0.98f;
+            float rr = sqrtf(rx * rx + (ry / tilt) * (ry / tilt));
+            float an = atan2f(ry / tilt, rx);
+            auto disk = [&](float q, float ang) {
+                if (q < 0.15f || q > 0.55f) return 0.f;
+                float sw = fbm(q * 9 - t * 0.2f, ang * 2.5f + t * 1.2f / (q + 0.1f));
+                return std::clamp((sw - 0.25f) * 2.2f, 0.f, 1.f) * (1 - (q - 0.15f) / 0.4f) * (1.f - 0.45f * cosf(ang));  // côté qui vient vers nous plus clair
+            };
+            float v = 0;
+            if (ry > 0 || r > 0.2f) v = disk(rr, an);  // disque (devant, et derrière hors de l'ombre)
+            if (ry < 0 && r < 0.3f) v = std::max(v, disk(0.15f + (r - 0.11f) * 2, atan2f(dy, dx)) * 0.9f);  // l'arrière du disque, courbé au-dessus
+            float ring = expf(-powf((r - 0.125f) / 0.008f, 2));  // anneau de photons
+            v = std::min(1.f, v + ring);
+            if (v < 0.06f) { star(x, y, 0.993f); continue; }
+            ImVec4 c = hsv(h0, sa * (1 - 0.6f * v), 0.35f + 0.65f * v); c.w = 0.25f + 0.75f * v;
+            put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
+        }
+    } else if (kind == 13) {  // ADN : double hélice qui tourne, barreaux entre les brins, particules
+        float W = b.x - a.x, H = b.y - a.y;
+        for (int h = 0; h < 2; h++) {
+            float cy = rows * (h ? 0.7f : 0.32f), A = rows * 0.13f, ph = h * 2.f;
+            for (int x = 0; x < cols; x++) {
+                float an = x * 0.18f + t * 1.2f + ph;
+                float y1 = cy + A * sinf(an), y2 = cy - A * sinf(an), d = cosf(an);  // d > 0 : brin 1 devant
+                if (x % 3 == 0) for (int y = (int)std::min(y1, y2) + 1; y < (int)std::max(y1, y2); y++) { ImVec4 c = hsv(h0 + 0.1f, sa * 0.5f, 0.55f); c.w = 0.4f; put(x, y, ':', c); }
+                ImVec4 cf = hsv(h0, sa * 0.6f, 1), cb = hsv(h0 + 0.05f, sa, 0.45f);
+                put(x, (int)y1, d > 0 ? '@' : 'o', d > 0 ? cf : cb);
+                put(x, (int)y2, d > 0 ? 'o' : '@', d > 0 ? cb : cf);
+            }
+        }
+        for (int i = 0; i < 80; i++) {
+            float px = fmodf(hash2(i, 51) * W + t * 12 * (hash2(i, 52) - 0.5f) + W * 10, W), py = fmodf(hash2(i, 53) * H - t * 10 * hash2(i, 54) + H * 10, H);
+            ImVec4 c = hsv(h0, sa * 0.4f, 0.9f); c.w = 0.2f + 0.3f * hash2(i, 55);
+            put((int)(px / cw), (int)(py / chh), '.', c);
+        }
     }
     dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.15f), col(0, 0, 0, 0.15f), col(0, 0, 0, 0.35f), col(0, 0, 0, 0.35f));  // texte de l'interface lisible
 }
@@ -3422,6 +3671,11 @@ static void drawBackground(ImGuiViewport* vp) {
     ImVec4 tint{g_set.tint[0], g_set.tint[1], g_set.tint[2], 1};
     int bg = g_set.bg;
     g_animBg = false;
+    if (g_full && bg >= 10) {  // plein écran avec un fond ASCII : il passe derrière les paroles, assombri pour les lire
+        asciiBg(dl, a, b, bg - 10, 16 * g_set.asciiSize);
+        dl->AddRectFilled(a, b, col(0, 0, 0, 0.35f));
+        return;
+    }
     if (g_full) {  // plein écran : la pochette floutée en grand, qui dérive lentement (comme Apple Music)
         Track* t = current();
         float tm = g_set.animations ? (float)ImGui::GetTime() : 0, W = b.x - a.x, H = b.y - a.y, R = std::max(W, H) * 0.75f;
@@ -3446,7 +3700,7 @@ static void drawBackground(ImGuiViewport* vp) {
         return;
     }
     if (bg == 6) { halloweenNight(dl, a, b); drawParticles(dl, a, b); return; }
-    if (bg >= 10) { asciiBg(dl, a, b, bg - 10); drawParticles(dl, a, b); return; }  // 10 à 13 : fonds ASCII
+    if (bg >= 10) { asciiBg(dl, a, b, bg - 10, 14 * g_set.asciiSize); drawParticles(dl, a, b); return; }  // 10 à 18 : fonds ASCII
     if (bg == 2) {  // fond uni : dégradé de la teinte du thème
         ImU32 top = ImGui::GetColorU32(tint), bot = ImGui::GetColorU32(scale(tint, 0.4f));
         dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
@@ -4330,6 +4584,175 @@ static void webSetup() {
     ImGui::EndPopup();
 }
 
+// Choix d'une couleur : pastille arrondie ; clic = petite fenêtre avec des couleurs toutes prêtes, carré + barre de teinte et code hex.
+// Reflet des panneaux de verre (haut plus clair, bord supérieur qui prend la lumière) sur la fenêtre en cours.
+static void glassSheen(float r) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 a = ImGui::GetWindowPos(), b = a + ImGui::GetWindowSize();
+    dl->PushClipRect(a, b, false);
+    float sh = std::min(90 * S, (b.y - a.y) * 0.5f);
+    for (int i = 1; i <= 6; i++) dl->AddRectFilled(a, {b.x, a.y + sh * i / 6}, col(1, 1, 1, 0.01f), r, ImDrawFlags_RoundCornersTop);
+    dl->PushClipRect(a - ImVec2{2, 2}, {b.x + 2, a.y + r + 14 * S}, true);
+    dl->AddRect(a, b, col(1, 1, 1, 0.16f), r, 0, 1 * S);
+    dl->PopClipRect();
+    dl->PopClipRect();
+}
+// Bouton principal : couleur d'accent, texte sombre en gras (comme « Play »).
+static bool accentButton(const char* label, ImVec2 size) {
+    ImVec4 a = acc();
+    ImGui::PushStyleColor(ImGuiCol_Button, a);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4{std::min(1.f, a.x * 1.15f + 0.05f), std::min(1.f, a.y * 1.15f + 0.05f), std::min(1.f, a.z * 1.15f + 0.05f), 1});
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, scale(a, 0.85f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0, 0, 0, 0.88f});
+    ImGui::PushFont(g_bold, 0);
+    bool r = ImGui::Button(label, size);
+    ImGui::PopFont();
+    ImGui::PopStyleColor(4);
+    return r;
+}
+// Pied de fenêtre : boutons alignés à droite, le principal à l'accent. 1 = principal, 2 = secondaire.
+static int dialogButtons(const char* primary, const char* secondary) {
+    float bw = 120 * S, gap = 10 * S, h = 36 * S;
+    if (ImGui::GetCursorPosX() <= ImGui::GetStyle().WindowPadding.x + 1) ImGui::Dummy({0, 6 * S});  // sinon : sur la ligne d'un bouton à gauche
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - bw * (secondary ? 2 : 1) - (secondary ? gap : 0));
+    int r = 0;
+    if (secondary) { if (ImGui::Button(secondary, {bw, h})) r = 2; ImGui::SameLine(0, gap); }
+    if (accentButton(primary, {bw, h})) r = 1;
+    return r;
+}
+
+// Recolore les sommets dessinés depuis `start` selon un dégradé linéaire (garde l'alpha de l'anticrénelage) : dégradés à coins arrondis.
+static void shadeVerts(ImDrawList* dl, int start, float from, float to, ImVec4 c0, ImVec4 c1, bool vertical) {
+    for (int i = start; i < dl->VtxBuffer.Size; i++) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        float k = std::clamp(((vertical ? v.pos.y : v.pos.x) - from) / (to - from), 0.f, 1.f);
+        float aa = ((v.col >> IM_COL32_A_SHIFT) & 0xFF) / 255.f;
+        v.col = ImGui::GetColorU32(ImVec4{c0.x + (c1.x - c0.x) * k, c0.y + (c1.y - c0.y) * k, c0.z + (c1.z - c0.z) * k, (c0.w + (c1.w - c0.w) * k) * aa});
+    }
+}
+
+// Choix d'une couleur, dessiné à la main : grand aperçu avec le code hex modifiable, carré arrondi, barre arc-en-ciel, pastilles.
+static bool colorPick(const char* id, float* c) {
+    ImGui::PushID(id);
+    bool ch = false;
+    float fh = ImGui::GetFrameHeight(), w0 = fh * 1.8f;
+    ImVec2 p0 = ImGui::GetCursorScreenPos();
+    if (ImGui::InvisibleButton("##sw", {w0, fh})) ImGui::OpenPopup("##pick");
+    {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        bool hov = ImGui::IsItemHovered();
+        dl->AddRectFilled(p0, p0 + ImVec2{w0, fh}, ImGui::GetColorU32(ImVec4{c[0], c[1], c[2], 1}), fh * 0.5f);
+        dl->AddRect(p0 - ImVec2{3, 3} * S, p0 + ImVec2{w0, fh} + ImVec2{3, 3} * S, col(1, 1, 1, hov ? 0.5f : 0.15f), fh * 0.5f + 3 * S, 0, 1.5f * S);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {16 * S, 16 * S});
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 22 * S);
+    if (ImGui::BeginPopup("##pick")) {
+        glassSheen(22 * S);
+        static float H = 0, Sv = 0, V = 1;  // teinte gardée même sur du blanc / du noir
+        auto fromRGB = [&] { float h; ImGui::ColorConvertRGBtoHSV(c[0], c[1], c[2], h, Sv, V); if (Sv > 0.001f && V > 0.001f) H = h; };
+        auto toRGB = [&] { ImGui::ColorConvertHSVtoRGB(H, Sv, V, c[0], c[1], c[2]); ch = true; };
+        if (ImGui::IsWindowAppearing()) fromRGB();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float W = 256 * S;
+        ImVec4 cur{c[0], c[1], c[2], 1};
+        bool light = c[0] * 0.3f + c[1] * 0.59f + c[2] * 0.11f > 0.6f;
+
+        // 1. aperçu : la couleur en grand, le code hex dessus (cliquable pour le taper)
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float ph = 52 * S;
+        dl->AddRectFilled(p + ImVec2{0, 3 * S}, p + ImVec2{W, ph + 5 * S}, col(0, 0, 0, 0.25f), 16 * S);
+        dl->AddRectFilled(p, p + ImVec2{W, ph}, ImGui::GetColorU32(cur), 16 * S);
+        int start = dl->VtxBuffer.Size;  // reflet : plus clair en haut
+        dl->AddRectFilled(p, p + ImVec2{W, ph}, IM_COL32_WHITE, 16 * S);
+        shadeVerts(dl, start, p.y, p.y + ph, {1, 1, 1, 0.22f}, {1, 1, 1, 0}, true);
+        ImVec4 tc = light ? ImVec4{0, 0, 0, 0.85f} : ImVec4{1, 1, 1, 0.95f};
+        ImGui::PushFont(g_bold, 18);
+        float th = ImGui::GetFontSize();
+        dl->AddText(p + ImVec2{16 * S, (ph - th) * 0.5f}, ImGui::GetColorU32(ImVec4{tc.x, tc.y, tc.z, tc.w * 0.55f}), "#");
+        float hx = ImGui::CalcTextSize("#").x + 4 * S;
+        ImGui::SetCursorScreenPos(p + ImVec2{16 * S + hx - ImGui::GetStyle().FramePadding.x, (ph - ImGui::GetFrameHeight()) * 0.5f});
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4{0, 0, 0, 0}); ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4{0, 0, 0, 0});
+        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4{0, 0, 0, 0}); ImGui::PushStyleColor(ImGuiCol_Text, tc);
+        static char hex[8];
+        static bool typing = false;
+        if (!typing) snprintf(hex, sizeof hex, "%02X%02X%02X", (int)(c[0] * 255 + .5f), (int)(c[1] * 255 + .5f), (int)(c[2] * 255 + .5f));
+        ImGui::SetNextItemWidth(W * 0.6f);
+        if (ImGui::InputText("##hex", hex, sizeof hex, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase) && strlen(hex) == 6) {
+            unsigned v = (unsigned)strtoul(hex, nullptr, 16);
+            c[0] = ((v >> 16) & 255) / 255.f; c[1] = ((v >> 8) & 255) / 255.f; c[2] = (v & 255) / 255.f; ch = true; fromRGB();
+        }
+        typing = ImGui::IsItemActive();
+        ImGui::PopStyleColor(4);
+        ImGui::PopFont();
+        ImGui::SetCursorScreenPos(p + ImVec2{0, ph + 16 * S});
+
+        // 2. carré saturation / luminosité, coins arrondis
+        p = ImGui::GetCursorScreenPos();
+        float sh = 168 * S, r = 14 * S;
+        ImGui::InvisibleButton("##sv", {W, sh});
+        if (ImGui::IsItemActive()) {
+            ImVec2 m = ImGui::GetIO().MousePos;
+            Sv = std::clamp((m.x - p.x) / W, 0.f, 1.f); V = 1 - std::clamp((m.y - p.y) / sh, 0.f, 1.f); toRGB();
+        }
+        ImVec4 hue{0, 0, 0, 1}; ImGui::ColorConvertHSVtoRGB(H, 1, 1, hue.x, hue.y, hue.z);
+        start = dl->VtxBuffer.Size;
+        dl->AddRectFilled(p, p + ImVec2{W, sh}, IM_COL32_WHITE, r);
+        shadeVerts(dl, start, p.x, p.x + W, {1, 1, 1, 1}, hue, false);
+        start = dl->VtxBuffer.Size;
+        dl->AddRectFilled(p, p + ImVec2{W, sh}, IM_COL32_WHITE, r);
+        shadeVerts(dl, start, p.y, p.y + sh, {0, 0, 0, 0}, {0, 0, 0, 1}, true);
+        dl->AddRect(p, p + ImVec2{W, sh}, col(1, 1, 1, 0.08f), r, 0, 1 * S);
+        auto knob = [&](ImVec2 k, float rad, ImVec4 fill) {  // rond blanc avec ombre, rempli de la couleur
+            dl->AddCircleFilled(k + ImVec2{0, 1.5f * S}, rad + 2 * S, col(0, 0, 0, 0.35f), 32);
+            dl->AddCircleFilled(k, rad, IM_COL32_WHITE, 32);
+            dl->AddCircleFilled(k, rad - 3 * S, ImGui::GetColorU32(fill), 32);
+        };
+        knob(p + ImVec2{Sv * W, (1 - V) * sh}, 10 * S, cur);
+        ImGui::Dummy({0, 6 * S});
+
+        // 3. barre de teinte : pilule arc-en-ciel
+        p = ImGui::GetCursorScreenPos();
+        float bh = 14 * S, br = bh * 0.5f;
+        ImGui::InvisibleButton("##hue", {W, bh + 8 * S});
+        if (ImGui::IsItemActive()) { H = std::clamp((ImGui::GetIO().MousePos.x - p.x - br) / (W - bh), 0.f, 0.9999f); toRGB(); }
+        float y0 = p.y + 4 * S;
+        dl->AddCircleFilled({p.x + br, y0 + br}, br, col(1, 0, 0), 24);
+        dl->AddCircleFilled({p.x + W - br, y0 + br}, br, col(1, 0, 0), 24);
+        for (int i = 0; i < 6; i++) {
+            ImVec4 a0{0, 0, 0, 1}, a1{0, 0, 0, 1};
+            ImGui::ColorConvertHSVtoRGB(i / 6.f, 1, 1, a0.x, a0.y, a0.z); ImGui::ColorConvertHSVtoRGB((i + 1) / 6.f, 1, 1, a1.x, a1.y, a1.z);
+            float x0 = p.x + br + (W - bh) * i / 6, x1 = p.x + br + (W - bh) * (i + 1) / 6;
+            dl->AddRectFilledMultiColor({x0, y0}, {x1 + 0.5f, y0 + bh}, ImGui::GetColorU32(a0), ImGui::GetColorU32(a1), ImGui::GetColorU32(a1), ImGui::GetColorU32(a0));
+        }
+        knob({p.x + br + H * (W - bh), y0 + br}, bh * 0.5f + 5 * S, hue);
+        ImGui::Dummy({0, 8 * S});
+
+        // 4. pastilles toutes prêtes
+        static const float presets[][3] = {{1, .27f, .33f}, {1, .55f, .2f}, {1, .82f, .25f}, {.3f, .85f, .45f}, {.2f, .8f, .75f},
+                                           {.2f, .7f, 1}, {.35f, .45f, 1}, {.62f, .38f, 1}, {1, .42f, .75f}, {1, 1, 1}};
+        float dr = 10 * S, step = (W - dr * 2) / 9;
+        p = ImGui::GetCursorScreenPos();
+        for (int i = 0; i < 10; i++) {
+            ImVec2 q{p.x + dr + step * i, p.y + dr + 2 * S};
+            ImGui::SetCursorScreenPos(q - ImVec2{dr, dr});
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##pr", {dr * 2, dr * 2})) { std::copy(presets[i], presets[i] + 3, c); ch = true; fromRGB(); }
+            bool hov = ImGui::IsItemHovered();
+            bool on = fabsf(c[0] - presets[i][0]) + fabsf(c[1] - presets[i][1]) + fabsf(c[2] - presets[i][2]) < 0.02f;
+            float rr = dr * (hov ? 1.1f : 1);
+            dl->AddCircleFilled(q, rr, ImGui::GetColorU32(ImVec4{presets[i][0], presets[i][1], presets[i][2], 1}), 32);
+            if (on) dl->AddCircle(q, rr + 3.5f * S, IM_COL32_WHITE, 32, 2 * S);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(p + ImVec2{0, dr * 2 + 4 * S});
+        ImGui::Dummy({W, 0});
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
+    ImGui::PopID();
+    return ch;
+}
+
 static void applyStyle() {
     ImGuiStyle& s = ImGui::GetStyle();
     s.ChildRounding = g_set.rounding * S;
@@ -4342,7 +4765,8 @@ static void applyStyle() {
     c[ImGuiCol_SliderGrab] = c[ImGuiCol_CheckMark] = acc();
     c[ImGuiCol_TextSelectedBg] = ImVec4{acc().x, acc().y, acc().z, 0.35f};
     c[ImGuiCol_DragDropTarget] = acc();
-    c[ImGuiCol_PopupBg] = ImVec4{g_set.tint[0] * 0.5f + 0.08f, g_set.tint[1] * 0.5f + 0.08f, g_set.tint[2] * 0.5f + 0.1f, 0.98f};
+    c[ImGuiCol_PopupBg] = ImVec4{g_set.tint[0] * 0.2f + 0.05f, g_set.tint[1] * 0.2f + 0.05f, g_set.tint[2] * 0.2f + 0.06f, 0.97f};  // verre sombre, comme les panneaux
+    s.PopupBorderSize = 1;
 }
 
 static void applyTheme(const Theme& t) {
@@ -4392,7 +4816,7 @@ static bool themeFrom(json& j, MyTheme& m) {  // false : pas un thème Glass
     }
     get("bg", m.t.bg); get("glass", m.t.glass); get("dim", m.t.dim); get("tintAmt", m.t.tintAmt); get("rounding", m.t.rounding);
     get("neon", m.t.neon); get("accentAuto", m.t.accentAuto); get("particles", m.t.particles);
-    m.t.bg = std::clamp(m.t.bg, 0, 13); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 13 : ASCII
+    m.t.bg = std::clamp(m.t.bg, 0, 23); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 23 : ASCII
     m.t.glass = std::clamp(m.t.glass, 0.f, 0.35f); m.t.dim = std::clamp(m.t.dim, 0.f, 0.9f); m.t.rounding = std::clamp(m.t.rounding, 0.f, 30.f);
     return true;
 }
@@ -4537,9 +4961,9 @@ static void settingsView() {
     }
     section("Colors and glass");
     label("Accent color");
-    changed |= ImGui::ColorEdit3("##acc", g_set.accent, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+    changed |= colorPick("acc", g_set.accent);
     label("Background tint");
-    changed |= ImGui::ColorEdit3("##tint", g_set.tint, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+    changed |= colorPick("tint", g_set.tint);
     label("Tint strength");
     changed |= ImGui::SliderFloat("##tamt", &g_set.tintAmt, 0, 0.8f, "%.2f");
     label("Background");
@@ -4550,33 +4974,53 @@ static void settingsView() {
     }
     if (g_set.bg == 5 || g_set.bg >= 10) { ImGui::SameLine(); ImGui::TextDisabled("(only moves when Glass is in the foreground)"); }
     if (g_set.bg >= 10) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
-        static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"}};
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("ASCII style"); ImGui::SameLine(lw);
-        float tw = 150 * S, th = 90 * S, gap = 12 * S, x0 = ImGui::GetCursorPosX();
-        int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + gap) / (tw + gap)));
-        for (int i = 0; i < 4; i++) {
-            if (i % perRow) ImGui::SameLine(0, gap); else if (i) ImGui::SetCursorPosX(x0);
-            ImGui::PushID(1700 + i);
-            ImGui::BeginGroup();
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            if (ImGui::InvisibleButton("##a", {tw, th + 40 * S})) { g_set.bg = 10 + i; changed = true; }
-            bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->PushClipRect(p, p + ImVec2{tw, th}, true);
-            asciiBg(dl, p, p + ImVec2{tw, th}, i, 7);
-            dl->PopClipRect();
-            dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
-            if (on) {  // coche
-                ImVec2 c = p + ImVec2{tw - 14 * S, 14 * S};
-                dl->AddCircleFilled(c, 8 * S, col(1, 1, 1));
-                ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
-                dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
+        static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"},
+                                         {"Fire", "Rising flames"}, {"Ocean", "Moonlit waves"}, {"Tunnel", "Endless tunnel"}, {"Aurora", "Northern lights"}, {"Donut", "The spinning torus"},
+                                         {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"}};
+        static const struct { const char* title; std::vector<int> ids; } groups[] = {
+            {"Space", {0, 1, 12}}, {"Japanese", {9, 10}}, {"Futuristic", {11, 6, 2}}, {"Nature", {4, 5, 7}}, {"Special", {13, 8, 3}}};
+        float tw = 150 * S, th = 90 * S, gap = 12 * S;
+        for (auto& g : groups) {
+            ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", g.title); ImGui::SameLine(lw);
+            float x0 = ImGui::GetCursorPosX();
+            int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + gap) / (tw + gap)));
+            for (int n = 0; n < (int)g.ids.size(); n++) {
+                int i = g.ids[n];
+                if (n % perRow) ImGui::SameLine(0, gap); else if (n) ImGui::SetCursorPosX(x0);
+                ImGui::PushID(1700 + i);
+                ImGui::BeginGroup();
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                if (ImGui::InvisibleButton("##a", {tw, th + 40 * S})) { g_set.bg = 10 + i; changed = true; }
+                bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->PushClipRect(p, p + ImVec2{tw, th}, true);
+                asciiBg(dl, p, p + ImVec2{tw, th}, i, 7);
+                dl->PopClipRect();
+                dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
+                if (on) {  // coche
+                    ImVec2 c = p + ImVec2{tw - 14 * S, 14 * S};
+                    dl->AddCircleFilled(c, 8 * S, col(1, 1, 1));
+                    ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
+                    dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
+                }
+                dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
+                dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
+                ImGui::EndGroup();
+                ImGui::PopID();
             }
-            dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
-            dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
-            ImGui::EndGroup();
-            ImGui::PopID();
         }
+        // réglages des fonds ASCII
+        label("Characters");
+        changed |= ImGui::Combo("##ach", &g_set.asciiChars, "ASCII\0Katakana\0Binary\0Blocks\0");
+        label("Color");
+        changed |= ImGui::Combo("##acol", &g_set.asciiColor, "Theme accent\0Effect colors\0White\0Custom\0");
+        if (g_set.asciiColor == 3) { ImGui::SameLine(); changed |= colorPick("acust", g_set.asciiCustom); }
+        label("Character size");
+        { int v = (int)lroundf(g_set.asciiSize * 100); if (ImGui::SliderInt("##asz", &v, 50, 200, "%d %%")) { g_set.asciiSize = v / 100.f; changed = true; } }
+        label("Speed");
+        { int v = (int)lroundf(g_set.asciiSpeed * 100); if (ImGui::SliderInt("##asp", &v, 0, 300, "%d %%")) { g_set.asciiSpeed = v / 100.f; changed = true; } }
+        label("Background intensity");
+        { int v = (int)lroundf(g_set.asciiAlpha * 100); if (ImGui::SliderInt("##aal", &v, 10, 100, "%d %%")) { g_set.asciiAlpha = v / 100.f; changed = true; } }
     }
     if (g_set.bg >= 7 && g_set.bg <= 9) {  // galerie : clic = ce fond
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(g_set.bg == 9 ? "Bleach image" : g_set.bg == 8 ? "Code Geass image" : "Evangelion image"); ImGui::SameLine(lw);
@@ -6277,43 +6721,64 @@ static bool newsWindow(const char* id, const char* heading, const std::string& s
 }
 
 // Fenêtres « Personnaliser » et « Nouvelle playlist ».
+// Fenêtre de dialogue au style de Glass : centrée, arrondie, aérée, titre en gras (pas la barre de titre bleue d'ImGui).
+static bool beginDialog(const char* name, float w) {
+    ImGui::SetNextWindowSize({w * S, 0});
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24 * S, 22 * S});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{1, 1, 1, 0.1f});
+    bool open = ImGui::BeginPopupModal(name, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    if (open) {
+        glassSheen(18 * S);
+        ImGui::PushFont(g_bold, 20); const char* e = strstr(name, "##"); ImGui::TextUnformatted(name, e ? e : nullptr); ImGui::PopFont();
+        ImGui::Dummy({0, 6 * S});
+    }
+    return open;
+}
+
 static void dialogs() {
     static char name[128];
     if (g_openPerso) { ImGui::OpenPopup("Customize"); g_openPerso = false; if (List* l = findList(g_editUri)) snprintf(name, sizeof name, "%s", l->name.c_str()); }
     if (g_openNew) { ImGui::OpenPopup("New playlist"); g_openNew = false; snprintf(name, sizeof name, "My playlist"); }
     if (g_openUpdate) { ImGui::OpenPopup("Update"); g_openUpdate = false; }
     if (g_openCover) { ImGui::OpenPopup("Song cover"); g_openCover = false; }
-    ImGui::SetNextWindowSize({480 * S, 0});
-    if (ImGui::BeginPopupModal("Song cover", nullptr, ImGuiWindowFlags_NoResize)) {
+    if (beginDialog("Song cover", 520)) {
         Track& t = g_coverTrack;
+        float cs = 132 * S;
         ImVec2 p = ImGui::GetCursorScreenPos();
-        coverAt(ImGui::GetWindowDrawList(), t.image, "", p, 120 * S, 12 * S);
-        ImGui::Dummy({120 * S, 120 * S});
-        ImGui::SameLine();
+        coverAt(ImGui::GetWindowDrawList(), t.image, "", p, cs, 14 * S);
+        ImGui::Dummy({cs, cs});
+        ImGui::SameLine(0, 18 * S);
         ImGui::BeginGroup();
         ImGui::PushFont(g_bold, 17); ImGui::TextUnformatted(t.title.c_str()); ImGui::PopFont();
         ImGui::TextDisabled("%s", t.artist.c_str());
-        if (ImGui::Button("Search on COV")) plat::openUrl(covUrl(firstArtist(t.artist), t.album.empty() ? t.title : t.album));
-        ImGui::SameLine();
+        ImGui::Dummy({0, 4 * S});
         if (ImGui::Button("Choose an image...##tc")) { g_pick = 8; g_pickUri = t.uri; }
-        static char link[1024];
-        ImGui::SetNextItemWidth(-60 * S);
-        bool enter = ImGui::InputTextWithHint("##tlink", "or paste the image link", link, sizeof link, ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
-        if ((ImGui::Button("OK##tc") || enter) && link[0]) {
+        if (ImGui::Button("Search on COV")) plat::openUrl(covUrl(firstArtist(t.artist), t.album.empty() ? t.title : t.album));
+        static char link[1024];
+        float okw = 52 * S;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - okw - ImGui::GetStyle().ItemSpacing.x);
+        bool enter = ImGui::InputTextWithHint("##tlink", "or paste an image link", link, sizeof link, ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::Button("OK##tc", {okw, 0}) || enter) && link[0]) {
             if (std::string u = pastedLink(link); u.empty()) g_status = "Paste an image link (https://...)";
             else { g_over["cover:" + t.uri] = {"", u}; saveOverrides(); t.image = u; applyTrackCovers(true); link[0] = 0; }
         }
         ImGui::EndGroup();
+        ImGui::Dummy({0, 4 * S});
         ImGui::TextDisabled("On COV: click a cover, copy its link, paste it here.");
-        ImGui::TextDisabled("Cover search: COV - https://covers.musichoarders.xyz");
-        ImGui::Spacing();
-        if (g_over.count("cover:" + t.uri) && ImGui::Button("Original cover", {150 * S, 0})) {
-            g_over.erase("cover:" + t.uri); saveOverrides();
-            g_status = "Original cover on next list load";
+        bool over = g_over.count("cover:" + t.uri) > 0;
+        if (over) {  // à gauche du pied : revenir à l'original
+            ImGui::Dummy({0, 6 * S});
+            if (ImGui::Button("Original cover", {0, 36 * S})) { g_over.erase("cover:" + t.uri); saveOverrides(); g_status = "Original cover on next list load"; }
+            ImGui::SameLine();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Close", {120 * S, 0})) ImGui::CloseCurrentPopup();
+        if (dialogButtons("Done", nullptr)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
     if (g_openNews) { ImGui::OpenPopup("What's new"); g_openNews = false; }
@@ -6322,62 +6787,65 @@ static void dialogs() {
                g_update.notes, g_update.busy ? "Installing..." : "Install & restart", "Later", go);
     if (go && !g_update.busy) installUpdate();
     newsWindow("What's new", "What's new in Glass", "Version " + std::to_string(g_newsVersion), g_newsText, "Got it", nullptr, go, g_newsVersion);
-    ImGui::SetNextWindowSize({460 * S, 0});
-    if (ImGui::BeginPopupModal("Customize", nullptr, ImGuiWindowFlags_NoResize)) {
+    if (beginDialog("Customize", 540)) {
         List* l = findList(g_editUri);
         if (!l) { ImGui::CloseCurrentPopup(); ImGui::EndPopup(); return; }
+        float cs = 132 * S;
         ImVec2 p = ImGui::GetCursorScreenPos();
-        coverAt(ImGui::GetWindowDrawList(), l->image, l->uri, p, 120 * S, 12 * S);
-        ImGui::Dummy({120 * S, 120 * S});
-        ImGui::SameLine();
+        coverAt(ImGui::GetWindowDrawList(), l->image, l->uri, p, cs, 14 * S);
+        ImGui::Dummy({cs, cs});
+        ImGui::SameLine(0, 18 * S);
         ImGui::BeginGroup();
-        ImGui::TextDisabled("Nom");
+        ImGui::TextDisabled("Name");
         ImGui::SetNextItemWidth(-1);
         ImGui::InputText("##name", name, sizeof name);
+        ImGui::Dummy({0, 2 * S});
+        ImGui::TextDisabled("Cover");
         if (ImGui::Button("Choose an image...")) { g_pick = 3; g_pickUri = l->uri; }
         ImGui::SameLine();
         if (ImGui::Button("Search on COV")) plat::openUrl(covUrl(l->tracks.empty() ? "" : firstArtist(l->tracks[0].artist), l->name));
         static char link[1024];
-        ImGui::SetNextItemWidth(-60 * S);
-        bool enter = ImGui::InputTextWithHint("##plink", "or paste the image link", link, sizeof link, ImGuiInputTextFlags_EnterReturnsTrue);
+        float okw = 52 * S;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - okw - ImGui::GetStyle().ItemSpacing.x);
+        bool enter = ImGui::InputTextWithHint("##plink", "or paste an image link", link, sizeof link, ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
-        if ((ImGui::Button("OK##pl") || enter) && link[0]) {
+        if ((ImGui::Button("OK##pl", {okw, 0}) || enter) && link[0]) {
             if (std::string u = pastedLink(link); u.empty()) g_status = "Paste an image link (https://...)";
             else { l->image = u; if (l->own) saveMine(); else { g_over[l->uri].second = u; saveOverrides(); } link[0] = 0; }
         }
-        if (!l->own) {
-            ImGui::SameLine();
-            if (ImGui::Button("Reset")) { g_over.erase(l->uri); saveOverrides(); l->requested = false; g_status = "Original name and cover on next load"; }
-        }
         ImGui::EndGroup();
-        if (!l->own) ImGui::TextDisabled("The change stays in Glass (the original playlist isn't modified).");
-        ImGui::TextDisabled("Cover search: COV - https://covers.musichoarders.xyz");
-        ImGui::Spacing();
-        if (ImGui::Button("Save", {120 * S, 0}) && name[0]) {
+        ImGui::Dummy({0, 4 * S});
+        if (!l->own) ImGui::TextDisabled("Only changed in Glass: the original playlist stays as it is.");
+        int b = 0;
+        if (!l->own) {  // à gauche du pied : retour au nom et à la pochette d'origine
+            ImGui::Dummy({0, 6 * S});
+            if (ImGui::Button("Reset", {0, 36 * S})) { g_over.erase(l->uri); saveOverrides(); l->requested = false; g_status = "Original name and cover on next load"; }
+            ImGui::SameLine();
+        }
+        b = dialogButtons("Save", "Cancel");
+        if (b == 1 && name[0]) {
             l->name = name;
             if (l->own) saveMine();
             else { g_over[l->uri].first = name; saveOverrides(); }
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Close", {120 * S, 0})) ImGui::CloseCurrentPopup();
+        if (b == 2) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
-    ImGui::SetNextWindowSize({400 * S, 0});
-    if (ImGui::BeginPopupModal("New playlist", nullptr, ImGuiWindowFlags_NoResize)) {
+    if (beginDialog("New playlist", 400)) {
         ImGui::TextDisabled("Playlist name");
         ImGui::SetNextItemWidth(-1);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         bool ok = ImGui::InputText("##nn", name, sizeof name, ImGuiInputTextFlags_EnterReturnsTrue);
-        if ((ImGui::Button("Create", {120 * S, 0}) || ok) && name[0]) {
+        int b = dialogButtons("Create", "Cancel");
+        if ((b == 1 || ok) && name[0]) {
             List l{"glass:" + std::to_string(nowId()), name, g_pendingAdd.empty() ? "" : g_pendingAdd[0].image, g_pendingAdd};
             l.own = l.loaded = true;
             g_lists.push_back(l); saveMine();
             g_view = l.uri; g_lyricsOpen = false; g_pendingAdd.clear();
             ImGui::CloseCurrentPopup();
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel", {120 * S, 0})) ImGui::CloseCurrentPopup();
+        if (b == 2) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }
