@@ -3281,6 +3281,100 @@ static void jigokuchoField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     }
 }
 
+// ---------- fonds en ASCII : nébuleuse, étoiles, pluie de caractères, plasma (grille de caractères, animée) ----------
+static float hash2(int x, int y) {
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (float)((h ^ (h >> 16)) & 0xffffff) / 16777215.f;
+}
+static float vnoise(float x, float y) {  // bruit de valeur lissé
+    int xi = (int)floorf(x), yi = (int)floorf(y);
+    float fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    float a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+static float fbm(float x, float y) { return vnoise(x, y) * 0.55f + vnoise(x * 2.1f, y * 2.1f) * 0.3f + vnoise(x * 4.3f, y * 4.3f) * 0.15f; }
+static ImVec4 hsv(float h, float s, float v) { ImVec4 c{0, 0, 0, 1}; ImGui::ColorConvertHSVtoRGB(fmodf(h + 10, 1), s, v, c.x, c.y, c.z); return c; }
+static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px = 14) {  // px : taille des caractères (aperçus : plus petits)  // kind : 0 nébuleuse, 1 étoiles, 2 pluie, 3 plasma
+    static const char ramp[] = " .`:-=+*#%@";
+    const int nr = (int)sizeof ramp - 2;
+    float t = g_set.animations ? (float)ImGui::GetTime() : 0;
+    if (g_set.animations) g_animBg = true;
+    ImFont* f = ImGui::GetFont();
+    float sz = px * S, cw = std::max(4.f, f->CalcTextSizeA(sz, FLT_MAX, 0, "#").x), chh = sz * 1.1f;
+    int cols = (int)((b.x - a.x) / cw) + 1, rows = (int)((b.y - a.y) / chh) + 1;
+    float h0, s0, v0;
+    ImVec4 ac = acc();
+    ImGui::ColorConvertRGBtoHSV(ac.x, ac.y, ac.z, h0, s0, v0);
+    float sa = std::min(s0, 0.8f);  // tout suit l'accent : sa teinte et sa saturation (accent gris -> fond gris)
+    dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
+                                ImGui::GetColorU32(hsv(h0, sa, 0.03f)), ImGui::GetColorU32(hsv(h0, sa, 0.04f)));
+    auto put = [&](int x, int y, char c, ImVec4 col) {
+        if (c == ' ' || col.w <= 0.02f) return;
+        char s2[2] = {c, 0};
+        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + 1);
+    };
+    if (kind == 0) {  // nébuleuse : nuages de bruit qui dérivent, deux couleurs mêlées, étoiles qui scintillent
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float n = fbm(x * 0.045f + t * 0.025f, y * 0.075f - t * 0.018f), m = fbm(x * 0.03f - t * 0.015f + 17, y * 0.05f + 9);
+            float d = std::clamp((n - 0.38f) * 2.6f, 0.f, 1.f);
+            if (hash2(x * 7 + 3, y * 13 + 1) > 0.994f) {  // étoile
+                float tw = 0.5f + 0.5f * sinf(t * 2.5f + hash2(x, y) * 40);
+                ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.35f + 0.5f * tw;
+                put(x, y, tw > 0.7f ? '*' : '+', c);
+                continue;
+            }
+            if (d <= 0) continue;
+            ImVec4 c = hsv(h0 + (m - 0.5f) * 0.05f, sa * (1.1f - 0.5f * m), 0.35f + 0.65f * d);  // nuances de l'accent seulement
+            c.w = 0.25f + 0.6f * d;
+            put(x, y, ramp[1 + (int)(d * (nr - 1))], c);
+        }
+    } else if (kind == 1) {  // champ d'étoiles qui viennent vers toi
+        float cx = cols / 2.f, cy = rows / 2.f;
+        for (int i = 0; i < 420; i++) {
+            float sx = hash2(i, 1) * 2 - 1, sy = hash2(i, 2) * 2 - 1, z = fmodf(hash2(i, 3) - t * 0.06f * (0.6f + hash2(i, 4)) + 10, 1.f);
+            z = std::max(z, 0.02f);
+            int x = (int)(cx + sx / z * cols * 0.18f), y = (int)(cy + sy / z * rows * 0.18f);
+            if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+            float k = 1 - z;
+            ImVec4 c = hsv(h0, sa * (i % 3 == 0 ? 0.8f : 0.3f), 1);
+            c.w = 0.15f + 0.85f * k * k;
+            put(x, y, z < 0.15f ? '@' : z < 0.3f ? '*' : z < 0.55f ? '+' : '.', c);
+        }
+    } else if (kind == 2) {  // pluie de caractères : une tête claire, une traînée qui s'éteint
+        static const char glyphs[] = "01<>[]{}/\\|=+*#$%&?!abcdefxyz";
+        const int ng = (int)sizeof glyphs - 1;
+        for (int x = 0; x < cols; x += 1) {
+            if (hash2(x, 99) < 0.35f) continue;  // colonnes vides : plus aéré
+            float speed = 4 + 9 * hash2(x, 7), len = 6 + 18 * hash2(x, 8), span = rows + len + 10;
+            float head = fmodf(t * speed + hash2(x, 9) * span, span);
+            for (int k = 0; k < (int)len; k++) {
+                int y = (int)head - k;
+                if (y < 0 || y >= rows) continue;
+                char c = glyphs[(int)(hash2(x * 31 + y, (int)(t * 6) + y) * ng) % ng];
+                float f2 = 1 - k / len;
+                ImVec4 col = k == 0 ? hsv(h0, sa * 0.25f, 1) : hsv(h0, sa, 0.5f + 0.5f * f2);
+                if (!k) col.w = 0.95f;
+                if (k) col.w = 0.6f * f2 * f2;
+                put(x, y, c, col);
+            }
+        }
+    } else {  // plasma : vagues de sinus, teinte qui tourne
+        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            float fx = x * 0.6f, fy = y;
+            float v = sinf(fx * 0.12f + t * 0.7f) + sinf(fy * 0.16f - t * 0.9f) + sinf((fx + fy) * 0.07f + t * 0.5f)
+                    + sinf(sqrtf((fx - cols * 0.3f) * (fx - cols * 0.3f) + (fy - rows * 0.5f) * (fy - rows * 0.5f)) * 0.14f - t * 0.8f);
+            float d = (v + 4) / 8;  // 0..1
+            float e = std::clamp((d - 0.3f) * 1.6f, 0.f, 1.f);
+            if (e <= 0) continue;
+            ImVec4 c = hsv(h0 + (d - 0.5f) * 0.06f, sa * (1.2f - 0.6f * e), 0.3f + 0.7f * e);
+            c.w = 0.2f + 0.55f * e;
+            put(x, y, ramp[1 + (int)(e * (nr - 1))], c);
+        }
+    }
+    dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.15f), col(0, 0, 0, 0.15f), col(0, 0, 0, 0.35f), col(0, 0, 0, 0.35f));  // texte de l'interface lisible
+}
+
 static void drawBackground(ImGuiViewport* vp) {
     ImDrawList* dl = ImGui::GetBackgroundDrawList();
     ImVec2 a = vp->Pos, b = vp->Pos + vp->Size;
@@ -3311,6 +3405,7 @@ static void drawBackground(ImGuiViewport* vp) {
         return;
     }
     if (bg == 6) { halloweenNight(dl, a, b); drawParticles(dl, a, b); return; }
+    if (bg >= 10) { asciiBg(dl, a, b, bg - 10); drawParticles(dl, a, b); return; }  // 10 à 13 : fonds ASCII
     if (bg == 2) {  // fond uni : dégradé de la teinte du thème
         ImU32 top = ImGui::GetColorU32(tint), bot = ImGui::GetColorU32(scale(tint, 0.4f));
         dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
@@ -4256,7 +4351,7 @@ static bool themeFrom(json& j, MyTheme& m) {  // false : pas un thème Glass
     }
     get("bg", m.t.bg); get("glass", m.t.glass); get("dim", m.t.dim); get("tintAmt", m.t.tintAmt); get("rounding", m.t.rounding);
     get("neon", m.t.neon); get("accentAuto", m.t.accentAuto); get("particles", m.t.particles);
-    m.t.bg = std::clamp(m.t.bg, 0, 9); m.t.particles = std::clamp(m.t.particles, 0, 9);
+    m.t.bg = std::clamp(m.t.bg, 0, 13); m.t.particles = std::clamp(m.t.particles, 0, 9);  // fond 10 à 13 : ASCII
     m.t.glass = std::clamp(m.t.glass, 0.f, 0.35f); m.t.dim = std::clamp(m.t.dim, 0.f, 0.9f); m.t.rounding = std::clamp(m.t.rounding, 0.f, 30.f);
     return true;
 }
@@ -4407,9 +4502,42 @@ static void settingsView() {
     label("Tint strength");
     changed |= ImGui::SliderFloat("##tamt", &g_set.tintAmt, 0, 0.8f, "%.2f");
     label("Background");
-    changed |= ImGui::Combo("##bg", &g_set.bg, "Blurred cover\0Blurred wallpaper\0Solid (tint)\0Cover gradient (Apple Music)\0Neon\0Animated aurora\0Halloween night\0Evangelion\0Code Geass\0Bleach\0");
-    if (g_set.bg == 5) { ImGui::SameLine(); ImGui::TextDisabled("(only moves when Glass is in the foreground)"); }
-    if (g_set.bg >= 7) {  // galerie : clic = ce fond
+    {  // les fonds ASCII (10 à 13) sont une seule catégorie ici, choisis dans la galerie dessous
+        int pick = std::min(g_set.bg, 10);
+        if (ImGui::Combo("##bg", &pick, "Blurred cover\0Blurred wallpaper\0Solid (tint)\0Cover gradient (Apple Music)\0Neon\0Animated aurora\0Halloween night\0Evangelion\0Code Geass\0Bleach\0ASCII art\0"))
+            if (pick != std::min(g_set.bg, 10)) { g_set.bg = pick; changed = true; }
+    }
+    if (g_set.bg == 5 || g_set.bg >= 10) { ImGui::SameLine(); ImGui::TextDisabled("(only moves when Glass is in the foreground)"); }
+    if (g_set.bg >= 10) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
+        static const char* names[][2] = {{"Nebula", "Drifting clouds, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"}};
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted("ASCII style"); ImGui::SameLine(lw);
+        float tw = 150 * S, th = 90 * S, gap = 12 * S, x0 = ImGui::GetCursorPosX();
+        int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + gap) / (tw + gap)));
+        for (int i = 0; i < 4; i++) {
+            if (i % perRow) ImGui::SameLine(0, gap); else if (i) ImGui::SetCursorPosX(x0);
+            ImGui::PushID(1700 + i);
+            ImGui::BeginGroup();
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            if (ImGui::InvisibleButton("##a", {tw, th + 40 * S})) { g_set.bg = 10 + i; changed = true; }
+            bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->PushClipRect(p, p + ImVec2{tw, th}, true);
+            asciiBg(dl, p, p + ImVec2{tw, th}, i, 7);
+            dl->PopClipRect();
+            dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
+            if (on) {  // coche
+                ImVec2 c = p + ImVec2{tw - 14 * S, 14 * S};
+                dl->AddCircleFilled(c, 8 * S, col(1, 1, 1));
+                ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
+                dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
+            }
+            dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
+            dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
+            ImGui::EndGroup();
+            ImGui::PopID();
+        }
+    }
+    if (g_set.bg >= 7 && g_set.bg <= 9) {  // galerie : clic = ce fond
         ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(g_set.bg == 9 ? "Bleach image" : g_set.bg == 8 ? "Code Geass image" : "Evangelion image"); ImGui::SameLine(lw);
         float tw = 128 * S, th = 72 * S, x0 = ImGui::GetCursorPosX();
         int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + 8 * S) / (tw + 8 * S)));
