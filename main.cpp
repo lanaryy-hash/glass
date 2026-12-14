@@ -5759,7 +5759,6 @@ static void settingsView() {
         }
         webSetup();
     }
-    label("");
     if (g_webOk && !g_spFree) {
         label("Use the Spotify web player");
         changed |= ImGui::Checkbox("##spweb", &g_set.spWeb);
@@ -5770,8 +5769,8 @@ static void settingsView() {
         if (g_swAuth) ImGui::TextUnformatted("Connected");
         else if (ImGui::Button("Sign in to Spotify (once)")) { g_swLogin = true; if (g_swStarted) plat::webShow(3, true); }
         if (g_swAuth) { ImGui::SameLine(); if (ImGui::Button("Show the Spotify page")) { g_swLogin = true; plat::webShow(3, true); } }
-        label("");
     }
+    label("");
     ImGui::TextDisabled(spWebMode() ? (g_swAuth ? "Spotify Free: real Spotify sound through the Spotify web player, hidden (Spotify's ads play)."
                                              : "Spotify Free: sign in once for the real Spotify sound; until then the sound comes from YouTube.")
                       : g_set.source == 2 ? "Lighter, but sometimes a different version of the song."
@@ -7941,6 +7940,8 @@ static void drawUI() {
     ImGui::SetNextWindowPos(vp->Pos); ImGui::SetNextWindowSize(vp->Size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0, 0});
     ImGui::Begin("##root", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+    bool wrapOn = g_wrapped && !g_mini;  // Wrapped ouvert : rien de ce qu'il y a derrière ne réagit
+    if (wrapOn) ImGui::BeginDisabled();
     ImGui::PopStyleVar();
     if (g_mini) {
         if (g_set.neon > 0) neonRect(ImGui::GetBackgroundDrawList(), vp->Pos + ImVec2{3 * S, 3 * S}, vp->Pos + vp->Size - ImVec2{3 * S, 3 * S}, 10 * S, g_set.neon);
@@ -7997,6 +7998,7 @@ static void drawUI() {
         ImGui::PopStyleColor();
         dialogs();
     }
+    if (wrapOn) ImGui::EndDisabled();
     ImGui::End();
     if (g_wrapped && !g_mini) wrappedView(vp);
 
