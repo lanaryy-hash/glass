@@ -83,7 +83,7 @@ std::string installUpdate(const fs::path& zip);    // remplace Glass par la vers
 void setMediaKeys(bool on);
 void setStartup(bool on);
 void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
-void notify(const std::string& title, const std::string& text, const std::string& image);  // notification « nouveau titre » (image : pochette http...)
+void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image);  // notification « nouveau titre » (image : pochette http...)
 }
 
 // Fourni par Glass au système.

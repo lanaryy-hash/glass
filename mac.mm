@@ -712,15 +712,15 @@ void plat::setStartup(bool on) {
 }
 
 // Notification « nouveau titre » : seulement quand Glass n'est pas devant ; remplace la précédente (même identifiant).
-void plat::notify(const std::string& title, const std::string& text, const std::string& image) {
+void plat::notify(const std::string& title, const std::string& text, const std::string& album, const std::string& image) {
     if ([NSApp isActive]) return;  // tu regardes déjà Glass
     UNUserNotificationCenter* c = [UNUserNotificationCenter currentNotificationCenter];
     static dispatch_once_t asked;
     dispatch_once(&asked, ^{ [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL, NSError*) {}]; });
-    NSString *t = ns(title), *b = ns(text), *img = ns(image);
+    NSString *t = ns(title), *b = ns(text), *al = ns(album), *img = ns(image);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         UNMutableNotificationContent* m = [UNMutableNotificationContent new];
-        m.title = t; m.body = b;  // sans son
+        m.title = t; m.body = b; m.subtitle = al;  // sans son
         if ([img hasPrefix:@"http"]) {  // la pochette doit être un fichier : macOS la range lui-même ensuite
             NSData* d = [NSData dataWithContentsOfURL:[NSURL URLWithString:img]];
             NSURL* f = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:[[NSUUID UUID].UUIDString stringByAppendingString:@".jpg"]];

@@ -1811,7 +1811,7 @@ static void downloadAll(const List& l) {
 static void startTrack(const Track& t) {
     logListen();  // le titre d'avant compte dans les stats s'il a été écouté au moins 30 s
     g_cur = t; g_has = true;
-    if (g_set.notify) plat::notify(t.title, t.artist, t.image);
+    if (g_set.notify) plat::notify(t.title, t.artist, t.album, t.image);
     g_failed = g_spEnded = false; ++g_gen;
     g_status.clear();
     addRecent(t);
@@ -2500,14 +2500,14 @@ static const char *I_PLAY = u8"\uE768", *I_PAUSE = u8"\uE769", *I_PREV = u8"\uE8
                   *I_NOTE = u8"\uEC4F", *I_HEART = u8"\uEB52", *I_HEART_O = u8"\uEB51", *I_FOLDER = u8"\uE8D6", *I_MIN = u8"\uE921",
                   *I_MAX = u8"\uE922", *I_RESTORE = u8"\uE923", *I_CLOSE = u8"\uE8BB", *I_GEAR = u8"\uE713",
                   *I_LYRICS = u8"\uE720", *I_QUEUE = u8"\uE8FD", *I_MORE = u8"\uE712", *I_EDIT = u8"\uE70F",
-                  *I_MINI = u8"\uE73F", *I_EXPAND = u8"\uE740", *I_SEARCH = u8"\uE721", *I_HISTORY = u8"\uE81C", *I_LIST = u8"\uE8A4", *I_DOWNLOAD = u8"\uE896", *I_HOME = u8"\uE80F", *I_STATS = u8"\uE9D2", *I_BACK = u8"\uE72B", *I_FWD = u8"\uE72A";
+                  *I_MINI = u8"\uE73F", *I_EXPAND = u8"\uE740", *I_SEARCH = u8"\uE721", *I_HISTORY = u8"\uE81C", *I_LIST = u8"\uE8A4", *I_DOWNLOAD = u8"\uE896", *I_HOME = u8"\uE80F", *I_STATS = u8"\uE9D2", *I_BACK = u8"\uE72B", *I_FWD = u8"\uE72A", *I_PERSON = u8"\uE77B";
 #else  // icônes Material Icons (fournies avec Glass.app)
 static const char *I_PLAY = u8"\uE037", *I_PAUSE = u8"\uE034", *I_PREV = u8"\uE045", *I_NEXT = u8"\uE044",
                   *I_SHUFFLE = u8"\uE043", *I_REPEAT1 = u8"\uE041", *I_VOL = u8"\uE050", *I_ADD = u8"\uE145",
                   *I_NOTE = u8"\uE405", *I_HEART = u8"\uE87D", *I_HEART_O = u8"\uE87E", *I_FOLDER = u8"\uE2C7", *I_MIN = u8"\uE931",
                   *I_MAX = u8"\uE3C6", *I_RESTORE = u8"\uE3E0", *I_CLOSE = u8"\uE5CD", *I_GEAR = u8"\uE8B8",
                   *I_LYRICS = u8"\uE029", *I_QUEUE = u8"\uE03D", *I_MORE = u8"\uE5D3", *I_EDIT = u8"\uE3C9",
-                  *I_MINI = u8"\uE911", *I_EXPAND = u8"\uF1CE", *I_SEARCH = u8"\uE8B6", *I_HISTORY = u8"\uE889", *I_LIST = u8"\uE896", *I_DOWNLOAD = u8"\uF090", *I_HOME = u8"\uE88A", *I_STATS = u8"\uE24B", *I_BACK = u8"\uE5C4", *I_FWD = u8"\uE5C8";
+                  *I_MINI = u8"\uE911", *I_EXPAND = u8"\uF1CE", *I_SEARCH = u8"\uE8B6", *I_HISTORY = u8"\uE889", *I_LIST = u8"\uE896", *I_DOWNLOAD = u8"\uF090", *I_HOME = u8"\uE88A", *I_STATS = u8"\uE24B", *I_BACK = u8"\uE5C4", *I_FWD = u8"\uE5C8", *I_PERSON = u8"\uE7FD";
 #endif
 
 static ImU32 col(float r, float g, float b, float a = 1) { return ImGui::GetColorU32(ImVec4{r, g, b, a}); }
@@ -3777,26 +3777,75 @@ static void sidebar() {
         searchCatalog(g_searchSent);
         rememberSearch(g_searchSent);
     }
-    // historique : sous la case quand on clique dedans sans rien taper ; reste affiché le temps du clic sur une recherche
+    // sous la case : suggestions (artistes, titres) pendant qu'on tape ; recherches récentes quand elle est vide.
+    // La liste reste affichée le temps du clic dessus (la case perd le focus au moment où on appuie).
+    struct Sug { std::string label, sub, query, image; bool artist; };
+    static std::vector<Sug> sugs;
+    static std::string sugFor, sugAsked;
+    static double typedT = 0;
     static bool histHover = false;
-    if ((ImGui::IsItemActive() || histHover) && !g_searchBuf[0] && !g_set.searchHist.empty()) {
+    bool active = ImGui::IsItemActive();
+    std::string typed = g_searchBuf;
+    if (edited) typedT = now();
+    if (!typed.empty() && typed != sugAsked && now() - typedT > 0.3) {  // on attend une courte pause dans la frappe
+        sugAsked = typed;
+        std::thread([typed] {
+            std::vector<Sug> out;
+            json ar = json::parse(plat::httpGet("https://api.deezer.com/search/artist?limit=3&q=" + urlEnc(typed)), nullptr, false);
+            for (auto& x : jget(ar, "data")) if (std::string n = jstr(x, "name"); !n.empty()) out.push_back({n, "Artist", n, jstr(x, "picture_medium"), true});
+            json tr = json::parse(plat::httpGet("https://api.deezer.com/search/track?limit=5&q=" + urlEnc(typed)), nullptr, false);
+            for (auto& x : jget(tr, "data")) {
+                std::string t = jstr(x, "title"), a = jstr(jget(x, "artist"), "name");
+                if (!t.empty()) out.push_back({t, a, t + " " + a, jstr(jget(x, "album"), "cover_medium"), false});
+            }
+            std::lock_guard lk(g_mx);
+            if (typed == g_searchBuf) { sugs = std::move(out); sugFor = typed; }
+            wake();
+        }).detach();
+    }
+    if (!typed.empty() && typed != sugAsked) g_anim = true;  // garde l'interface éveillée jusqu'à la requête
+    bool showSug = !typed.empty() && sugFor == typed && !sugs.empty(), showHist = typed.empty() && !g_set.searchHist.empty();
+    if ((active || histHover) && (showSug || showHist)) {
         ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
         ImGui::SetNextWindowPos({r0.x, r1.y + 4 * S});
         ImGui::SetNextWindowSizeConstraints({r1.x - r0.x, 0}, {r1.x - r0.x, FLT_MAX});
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4{0.08f, 0.08f, 0.1f, 0.97f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12 * S);
         ImGui::Begin("##searchhist", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav);
-        ImGui::TextDisabled("Recent searches");
-        ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("Clear").x);
-        bool clear = ImGui::SmallButton("Clear");
         std::string pick;
-        for (auto& h : g_set.searchHist) if (ImGui::Selectable(h.c_str())) pick = h;
+        bool clear = false;
+        if (showSug) {
+            for (int i = 0; i < (int)sugs.size(); i++) {
+                const Sug& g = sugs[i];
+                ImGui::PushID(i);
+                ImVec2 q = ImGui::GetCursorScreenPos();
+                float w = ImGui::GetContentRegionAvail().x, h = 38 * S;
+                if (ImGui::Selectable("##sg", false, 0, {w, h})) pick = g.query;
+                ImDrawList* d = ImGui::GetWindowDrawList();
+                float ps = 32 * S;  // photo ronde pour un artiste, pochette pour un titre
+                ImVec2 a = q + ImVec2{4 * S, (h - ps) / 2};
+                if (ImTextureID tx = tex(g.image, 96)) d->AddImageRounded(tx, a, a + ImVec2{ps, ps}, {0, 0}, {1, 1}, IM_COL32_WHITE, g.artist ? ps / 2 : 6 * S);
+                else {
+                    d->AddRectFilled(a, a + ImVec2{ps, ps}, col(1, 1, 1, 0.08f), g.artist ? ps / 2 : 6 * S);
+                    iconAt(d, a + ImVec2{ps / 2, ps / 2}, g.artist ? I_PERSON : I_NOTE, 14 * S, col(1, 1, 1, 0.5f));
+                }
+                textAt(d, q + ImVec2{ps + 14 * S, 3 * S}, w - ps - 20 * S, col(1, 1, 1, 0.95f), g.label, g_bold, 14);
+                textAt(d, q + ImVec2{ps + 14 * S, 20 * S}, w - ps - 20 * S, col(1, 1, 1, 0.5f), g.sub);
+                ImGui::PopID();
+            }
+        } else {
+            ImGui::TextDisabled("Recent searches");
+            ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::CalcTextSize("Clear").x);
+            clear = ImGui::SmallButton("Clear");
+            for (auto& h : g_set.searchHist) if (ImGui::Selectable(h.c_str())) pick = h;
+        }
         histHover = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
         ImGui::End();
         ImGui::PopStyleVar(); ImGui::PopStyleColor();
         if (clear) { g_set.searchHist.clear(); saveSettings(); histHover = false; }
         if (!pick.empty()) {
             snprintf(g_searchBuf, sizeof g_searchBuf, "%s", pick.c_str());
+            sugAsked = sugFor = g_searchBuf;  // pas de nouvelles suggestions pour le texte choisi
             g_view = "search"; g_lyricsOpen = false; updateSearch(); histHover = false;
         }
     } else histHover = false;

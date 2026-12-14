@@ -11,6 +11,7 @@
 #include <dwmapi.h>
 #include <wininet.h>
 #include <wincodec.h>
+#include <mutex>
 #include <mfapi.h>
 #include <mfmediaengine.h>
 #include <mftransform.h>
@@ -778,13 +779,18 @@ static fs::path logoPng() {
     return f;
 }
 
-void plat::notify(const std::string& title, const std::string& text, const std::string& image) {
+// Le toast affiché : gardé pour recevoir les clics sur ses boutons tant que Glass tourne.
+static winrt::Windows::UI::Notifications::ToastNotification g_toast{nullptr};
+static std::mutex g_toastMx;
+void plat::notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image) {
     if (GetForegroundWindow() == g_hwnd) return;  // tu regardes déjà Glass
     std::thread([=] {
         try {
             using namespace winrt::Windows::UI::Notifications;
             using namespace winrt::Windows::Data::Xml::Dom;
             winrt::init_apartment();
+            static bool mta = [] { CO_MTA_USAGE_COOKIE c; return SUCCEEDED(CoIncrementMTAUsage(&c)); }();  // les clics arrivent après la fin de ce thread
+            (void)mta;
             // Glass n'est pas installé comme une app du Store : on déclare son nom pour les notifications
             static bool registered = [] {
                 HKEY k;
@@ -803,11 +809,16 @@ void plat::notify(const std::string& title, const std::string& text, const std::
                 if (!bytes.empty()) { cover = g_dir / ("notify-cover" + std::to_string(n++ % 3) + ".jpg"); std::ofstream(cover, std::ios::binary) << bytes; }
             }
             if (cover.empty()) cover = logoPng();  // pas de pochette : le logo à la place
+            // titre en gras sur une ligne, artiste, album en petit en bas ; trois boutons de lecture
             XmlDocument doc;
-            doc.LoadXml(L"<toast><visual><binding template=\"ToastGeneric\"><text/><text/></binding></visual><audio silent=\"true\"/></toast>");
+            doc.LoadXml(L"<toast launch=\"open\"><visual><binding template=\"ToastGeneric\">"
+                        L"<text hint-maxLines=\"1\"/><text hint-maxLines=\"1\"/><text placement=\"attribution\"/></binding></visual>"
+                        L"<actions><action content=\"⏮  Previous\" arguments=\"prev\"/><action content=\"⏯  Pause\" arguments=\"pause\"/>"
+                        L"<action content=\"Next  ⏭\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
             auto texts = doc.GetElementsByTagName(L"text");
             texts.Item(0).AppendChild(doc.CreateTextNode(winrt::to_hstring(title)));
-            texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(text)));
+            texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(artist)));
+            texts.Item(2).AppendChild(doc.CreateTextNode(winrt::to_hstring(album.empty() ? std::string("Now playing") : album)));
             if (!cover.empty()) {
                 XmlElement img = doc.CreateElement(L"image");
                 img.SetAttribute(L"placement", L"appLogoOverride");
@@ -816,7 +827,16 @@ void plat::notify(const std::string& title, const std::string& text, const std::
             }
             ToastNotification toast(doc);
             toast.Tag(L"track"); toast.Group(L"glass");
+            toast.Activated([](auto const&, winrt::Windows::Foundation::IInspectable const& args) {  // un bouton, ou la notification elle-même
+                std::wstring a = args.as<ToastActivatedEventArgs>().Arguments().c_str();
+                if (a == L"prev") PostMessageW(g_hwnd, WM_HOTKEY, 3, 0);
+                else if (a == L"pause") PostMessageW(g_hwnd, WM_HOTKEY, 1, 0);
+                else if (a == L"next") PostMessageW(g_hwnd, WM_HOTKEY, 2, 0);
+                else PostMessageW(g_hwnd, WM_APP + 3, 0, 0);  // ramène Glass devant
+            });
             ToastNotificationManager::CreateToastNotifier(L"Glass.Player").Show(toast);
+            std::lock_guard lk(g_toastMx);
+            g_toast = toast;
         } catch (...) {}  // notifications coupées ou indisponibles : on s'en passe
     }).detach();
 }
