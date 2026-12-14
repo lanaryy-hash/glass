@@ -7607,11 +7607,12 @@ static int g_wrAt = 0;
 static double g_wrT = 0;           // début de la diapo en cours
 static std::vector<int> g_wrTrack; // titre à lancer pour chaque diapo (index dans "stats:wrsound"), -1 : la musique continue
 static bool g_wrMusic = true;
+static bool g_wrKeep = false;     // ouvert pendant une musique : on la laisse jouer (bouton « My music »)
 static std::string g_wrSeek;       // titre qu'on vient de lancer : on saute au refrain dès qu'il joue
 static double g_wrSeekT = 0;
 // La musique suit l'histoire : chaque diapo qui a son titre le lance (s'il ne joue pas déjà).
 static void wrSound() {  // g_mx tenu
-    if (!g_wrMusic || g_wrAt >= (int)g_wrTrack.size() || g_wrTrack[g_wrAt] < 0) return;
+    if (!g_wrMusic || g_wrKeep || g_wrAt >= (int)g_wrTrack.size() || g_wrTrack[g_wrAt] < 0) return;
     List* l = findList("stats:wrsound");
     int i = g_wrTrack[g_wrAt];
     if (!l || i >= (int)l->tracks.size() || (g_has && g_cur.uri == l->tracks[i].uri)) return;
@@ -7663,6 +7664,7 @@ static void openWrapped() {  // g_mx tenu
     for (size_t i = 0; i < std::min<size_t>(30, g_wr.songs.size()); i++) add(g_wr.songs[i].second.last);  // ensuite : ton top de l'année
     if (List* old = findList(snd.uri)) *old = std::move(snd); else g_lists.push_back(std::move(snd));
     g_wrAt = 0; g_wrT = now(); g_wrapped = true;
+    g_wrKeep = isPlaying() || g_loading;  // tu écoutais déjà quelque chose : le Wrapped ne le remplace pas
     wrSound();
 }
 static ImVec4 hueShift(ImVec4 c, float dh, float sat, float val) {
@@ -7730,12 +7732,13 @@ static void wrappedView(ImGuiViewport* vp) {
         ImGui::SetCursorScreenPos({P.x + Z.x - 96 * S, P.y + 6 * S});
         if (ImGui::Button("Close", {80 * S, 28 * S})) close = true;
         ImGui::SetCursorScreenPos({P.x + Z.x - 96 * S, P.y + 40 * S});
-        if (ImGui::Button(g_wrMusic ? "Music on" : "Music off", {80 * S, 28 * S})) {
-            g_wrMusic = !g_wrMusic;
+        if (ImGui::Button(g_wrKeep ? "My music" : g_wrMusic ? "Music on" : "Music off", {80 * S, 28 * S})) {
+            if (g_wrKeep) g_wrKeep = false, g_wrMusic = true;  // passe à la musique du Wrapped
+            else g_wrMusic = !g_wrMusic;
             if (g_wrMusic) { wrSound(); if (g_has && !g_loading && !isPlaying()) togglePlay(); }  // rallumée : le titre en pause reprend
         }
         // coupée : on remet en pause tout ce qui démarre (un titre encore en chargement au moment du clic partirait sinon)
-        if (!g_wrMusic && isPlaying()) pausePlayback();
+        if (!g_wrMusic && !g_wrKeep && isPlaying()) pausePlayback();
         // au refrain : vers le tiers du titre, dès qu'il joue et qu'on connaît sa durée (abandon après 10 s)
         if (!g_wrSeek.empty()) {
             if (now() - g_wrSeekT > 10 || (g_has && !g_loading && g_cur.uri != g_wrSeek)) g_wrSeek.clear();
