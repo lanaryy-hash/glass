@@ -1,7 +1,7 @@
 # Glass
 
 A light, very customizable music player for **Windows 10/11** and **macOS 12+**.
-Your Spotify, Apple Music, SoundCloud and YouTube libraries plus your own files, in one place — using about 30 MB of RAM and 0 % CPU when idle.
+Your Spotify, Apple Music, SoundCloud and YouTube libraries plus your own files, in one place — with 0 % CPU when idle.
 
 ## Download
 
@@ -26,23 +26,29 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 
 ## Features
 
-- **Home** — shortcuts to your playlists, recently played songs, your artists (with photos) and your playlists.
+- **Home** — shortcuts to your playlists, recently played songs, *On this day* (what you played a year, a month or a week ago), your artists (with photos) and mixes.
 - **Library** — pin, rename, change covers, duplicate; drag songs onto playlists; sort by any column.
 - **Add a link** (+ button) — Spotify, Apple Music, SoundCloud or YouTube playlists, albums, songs and profiles.
-- **Search** (Ctrl+F) — your lists plus the Spotify catalog (or Apple Music when Spotify is not connected), with artist pages.
+- **Search** (Ctrl+F) — your lists plus the Spotify catalog (or Apple Music when Spotify is not connected), with artist pages. Artist and song suggestions (with photos) while you type, and your recent searches.
+- **Back / forward** — arrows at the top, mouse side buttons or Alt+arrows; each page keeps its scroll position.
+- **Custom radios** — the RADIO section (+): from a song, an artist and/or a style. Or right-click a song or a playlist > *Start radio*. Radios never end: new songs are added before the last one. Songs are picked with Deezer's public catalog and played on Spotify (or Apple Music) when found.
+- **Copy to Spotify** — right-click any playlist (YouTube, SoundCloud, Glass…) to recreate it on your Spotify account.
+- **Stats and Wrapped** — top artists, songs, genre, listening streak, biggest day, new artists, listening hours. *Your Wrapped*: a full-screen animated story of your year, with your songs playing along.
+- **Share cards** — right-click a song > *Share card*, or *Share* at the end of the Wrapped: an image in your theme colors, copied to the clipboard and saved in Pictures/Glass.
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
 - **Mini player** (Ctrl+M) — blurred cover background, karaoke lyrics, mouse wheel for volume.
 - **Themes** — 18 built-in themes (including Evangelion and Code Geass with real wallpapers), animated backgrounds and particles, neon glow, accent color from the cover. Save your own themes and share them as `.glasstheme` files.
 - **Covers** — right-click a song or playlist > *Change cover*, with a search on [COV](https://covers.musichoarders.xyz).
 - **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
 - **Discord** — "Listening to" status on your profile.
+- **Notifications** — on song change (when Glass isn't in front), with the cover; on Windows also Previous / Pause / Next buttons. Song and cover in the Windows media overlay.
 - **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, tray icon, start with Windows.
 
-Shortcuts: Space, Ctrl+arrows, Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player). On Mac use Cmd.
+Shortcuts: Space, Ctrl+arrows, Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
 
 ## Performance
 
-Glass only redraws when something changes: 0 % CPU when idle, about 30 MB of RAM (+ about 140 MB for the hidden Spotify web player when it is used). Animated backgrounds and particles cost about 3 % of one core while Glass is visible.
+Glass only redraws when something changes: 0 % CPU when idle. Glass itself uses about 60–80 MB of RAM; with the hidden Spotify web player (kept in low-memory mode) the total was about 240 MB in our measurements on Windows. Animated backgrounds and particles cost about 3 % of one core while Glass is visible.
 
 ## Building from source
 
