@@ -84,6 +84,16 @@ void setMediaKeys(bool on);
 void setStartup(bool on);
 void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
 void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image);  // notification « nouveau titre » (image : pochette http...)
+// Carte à partager (1080 x 1350) : dessinée, copiée dans le presse-papiers et enregistrée dans Images/Glass. Bloquant (thread à part).
+struct ShareCard {
+    std::string image;                  // pochette ou photo (http... ou fichier)
+    bool round = false;                 // photo ronde (artiste)
+    std::string kicker, title, sub;     // petit titre en haut, titre en gras, sous-titre
+    std::vector<std::pair<std::string, std::string>> rows;  // chiffres (libellé, valeur) sous le titre
+    float c1[3], c2[3];                 // dégradé du fond (couleurs du thème)
+    std::string fontReg, fontBold;      // fichiers .ttf de la police de Glass ("" : celle du système)
+};
+bool shareCard(const ShareCard& c, std::string& savedTo);
 }
 
 // Fourni par Glass au système.

@@ -392,11 +392,11 @@ async fn main() {
             "api" => {  // lancer un titre, aléatoire, répétition...
                 let (web, method, path, body, id) = (web.clone(), s("method"), s("path"), v["body"].clone(), v["id"].clone());
                 tokio::spawn(async move {
-                    let (st, msg) = match web.call(&method, &path, &body).await {
-                        Ok((st, d)) => (st, d["error"]["message"].as_str().unwrap_or("").to_string()),
-                        Err(e) => (0, e),
+                    let (st, msg, data) = match web.call(&method, &path, &body).await {
+                        Ok((st, d)) => (st, d["error"]["message"].as_str().unwrap_or("").to_string(), d),
+                        Err(e) => (0, e, Value::Null),
                     };
-                    emit(json!({"ev": "api", "id": id, "status": st, "msg": msg}));
+                    emit(json!({"ev": "api", "id": id, "status": st, "msg": msg, "data": data}));  // data : ex. la playlist créée
                 });
             }
             "get" => {  // lecture dans la Web API (artistes, albums...) : la réponse complète revient à Glass

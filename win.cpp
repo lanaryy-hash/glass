@@ -22,6 +22,11 @@
 #include <thread>
 #include <initguid.h>  // définit les PKEY_* de propkey.h
 #include <propkey.h>
+#include <shlobj.h>
+#include <knownfolders.h>
+#include <vector>
+namespace Gdiplus { using std::min; using std::max; }  // gdiplus.h en a besoin (NOMINMAX)
+#include <gdiplus.h>
 #include "platform.h"
 #include "eq.h"
 #include "imgui_impl_win32.h"
@@ -813,8 +818,8 @@ void plat::notify(const std::string& title, const std::string& artist, const std
             XmlDocument doc;
             doc.LoadXml(L"<toast launch=\"open\"><visual><binding template=\"ToastGeneric\">"
                         L"<text hint-maxLines=\"1\"/><text hint-maxLines=\"1\"/><text placement=\"attribution\"/></binding></visual>"
-                        L"<actions><action content=\"Previous\" arguments=\"prev\"/><action content=\"Pause\" arguments=\"pause\"/>"
-                        L"<action content=\"Next\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
+                        L"<actions><action content=\"⏮  Previous\" arguments=\"prev\"/><action content=\"⏯  Pause\" arguments=\"pause\"/>"
+                        L"<action content=\"Next  ⏭\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
             auto texts = doc.GetElementsByTagName(L"text");
             texts.Item(0).AppendChild(doc.CreateTextNode(winrt::to_hstring(title)));
             texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(artist)));
@@ -1169,4 +1174,169 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_mf->Shutdown();
     CloseHandle(g_job);
     return 0;
+}
+
+// ---------- carte à partager : GDI+ (dégradé, pochette arrondie, texte lissé), presse-papiers et fichier PNG ----------
+namespace {
+using namespace Gdiplus;
+ULONG_PTR gdipStart() { static ULONG_PTR tok = [] { ULONG_PTR t = 0; GdiplusStartupInput in; GdiplusStartup(&t, &in, nullptr); return t; }(); return tok; }
+void roundRect(GraphicsPath& p, REAL x, REAL y, REAL w, REAL h, REAL r) {
+    p.AddArc(x, y, r * 2, r * 2, 180, 90); p.AddArc(x + w - r * 2, y, r * 2, r * 2, 270, 90);
+    p.AddArc(x + w - r * 2, y + h - r * 2, r * 2, r * 2, 0, 90); p.AddArc(x, y + h - r * 2, r * 2, r * 2, 90, 90); p.CloseFigure();
+}
+Bitmap* loadBitmap(const std::string& src) {  // l'appelant libère
+    if (src.rfind("http", 0) == 0) {
+        std::string b = plat::httpGet(src);
+        if (b.empty()) return nullptr;
+        IStream* st = SHCreateMemStream((const BYTE*)b.data(), (UINT)b.size());
+        if (!st) return nullptr;
+        Bitmap* bm = Bitmap::FromStream(st); st->Release();
+        if (bm && bm->GetLastStatus() != Ok) { delete bm; return nullptr; }
+        return bm;
+    }
+    if (src.empty() || src.find(':') == std::string::npos) return nullptr;
+    Bitmap* bm = Bitmap::FromFile(widen(src).c_str());
+    if (bm && bm->GetLastStatus() != Ok) { delete bm; return nullptr; }
+    return bm;
+}
+bool pngClsid(CLSID& id) {
+    UINT n = 0, sz = 0; GetImageEncodersSize(&n, &sz);
+    std::vector<BYTE> buf(sz);
+    auto* e = (ImageCodecInfo*)buf.data(); GetImageEncoders(n, sz, e);
+    for (UINT i = 0; i < n; i++) if (wcscmp(e[i].MimeType, L"image/png") == 0) { id = e[i].Clsid; return true; }
+    return false;
+}
+// Texte centré sur une ligne, rétréci jusqu'à tenir dans la largeur.
+void centerText(Graphics& g, const std::wstring& s, FontFamily* fam, int style, REAL size, REAL cx, REAL y, REAL maxW, Color c) {
+    StringFormat f; f.SetAlignment(StringAlignmentCenter); f.SetFormatFlags(StringFormatFlagsNoWrap);
+    for (; size > 14; size *= 0.92f) {
+        Font font(fam, size, style, UnitPixel); RectF r;
+        g.MeasureString(s.c_str(), -1, &font, PointF(0, 0), &f, &r);
+        if (r.Width <= maxW) break;
+    }
+    Font font(fam, size, style, UnitPixel); SolidBrush b(c);
+    g.DrawString(s.c_str(), -1, &font, RectF(cx - maxW / 2, y, maxW, size * 1.6f), &f, &b);
+}
+}
+
+bool plat::shareCard(const ShareCard& c, std::string& savedTo) {
+    gdipStart();
+    const int W = 1080, H = 1350;
+    Bitmap img(W, H, PixelFormat32bppARGB);
+    Graphics g(&img);
+    g.SetSmoothingMode(SmoothingModeAntiAlias); g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit); g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+    auto C = [](const float* v, float k, BYTE a = 255) { return Color(a, (BYTE)std::clamp(v[0] * k * 255, 0.f, 255.f), (BYTE)std::clamp(v[1] * k * 255, 0.f, 255.f), (BYTE)std::clamp(v[2] * k * 255, 0.f, 255.f)); };
+    // fond : dégradé en diagonale + halo de la couleur du thème
+    { LinearGradientBrush bg(Point(0, 0), Point(W, H), C(c.c1, 1), C(c.c2, 1)); g.FillRectangle(&bg, 0, 0, W, H); }
+    {
+        GraphicsPath halo; halo.AddEllipse(-300, -200, 1200, 1100);
+        PathGradientBrush hb(&halo); hb.SetCenterColor(C(c.c1, 1.6f, 110)); Color edge(0, 0, 0, 0); INT n = 1; hb.SetSurroundColors(&edge, &n);
+        g.FillPath(&hb, &halo);
+    }
+    // police de Glass si elle est sur le disque, sinon Segoe UI
+    PrivateFontCollection pfc;
+    if (!c.fontReg.empty()) pfc.AddFontFile(widen(c.fontReg).c_str());
+    if (!c.fontBold.empty() && c.fontBold != c.fontReg) pfc.AddFontFile(widen(c.fontBold).c_str());
+    std::vector<FontFamily> fams(std::max(1, pfc.GetFamilyCount())); INT found = 0;
+    if (pfc.GetFamilyCount() > 0) pfc.GetFamilies((INT)fams.size(), fams.data(), &found);
+    FontFamily segoe(L"Segoe UI");
+    FontFamily* fam = found > 0 ? &fams[0] : &segoe;
+    int bold = found > 0 && !fam->IsStyleAvailable(FontStyleBold) ? FontStyleRegular : FontStyleBold;
+
+    bool hasRows = !c.rows.empty();
+    REAL y = 90;
+    centerText(g, widen(c.kicker), fam, bold, 34, W / 2.f, y, 960, Color(200, 255, 255, 255));
+    // pochette ou photo, avec ombre douce
+    REAL cs = hasRows ? 460.f : 720.f, cx = (W - cs) / 2, cy = y + 90;
+    for (int i = 6; i >= 1; i--) {
+        GraphicsPath sh;
+        if (c.round) sh.AddEllipse(cx - i * 4.f, cy + 18 - i * 2.f, cs + i * 8.f, cs + i * 8.f); else roundRect(sh, cx - i * 4.f, cy + 18 - i * 2.f, cs + i * 8.f, cs + i * 8.f, 40.f + i * 4);
+        SolidBrush b(Color(14, 0, 0, 0)); g.FillPath(&b, &sh);
+    }
+    {
+        GraphicsPath clip;
+        if (c.round) clip.AddEllipse(cx, cy, cs, cs); else roundRect(clip, cx, cy, cs, cs, 40);
+        if (Bitmap* cover = loadBitmap(c.image)) {
+            g.SetClip(&clip);
+            REAL iw = (REAL)cover->GetWidth(), ih = (REAL)cover->GetHeight(), s = std::min(iw, ih);  // carré du centre
+            g.DrawImage(cover, RectF(cx, cy, cs, cs), (iw - s) / 2, (ih - s) / 2, s, s, UnitPixel);
+            g.ResetClip(); delete cover;
+        } else { SolidBrush b(Color(40, 255, 255, 255)); g.FillPath(&b, &clip); }
+    }
+    y = cy + cs + 56;
+    centerText(g, widen(c.title), fam, bold, hasRows ? 66.f : 72.f, W / 2.f, y, 960, Color(255, 255, 255, 255));
+    y += hasRows ? 100 : 110;
+    if (!c.sub.empty()) { centerText(g, widen(c.sub), fam, FontStyleRegular, 40, W / 2.f, y, 960, Color(190, 255, 255, 255)); y += 80; }
+    // chiffres : deux colonnes de cases
+    if (hasRows) {
+        REAL bw = 450, bh = 132, gx = 24, x0 = (W - bw * 2 - gx) / 2;
+        for (size_t i = 0; i < c.rows.size() && i < 4; i++) {
+            REAL bx = x0 + (bw + gx) * (i % 2), by = y + (bh + 20) * (i / 2);
+            GraphicsPath box; roundRect(box, bx, by, bw, bh, 26);
+            SolidBrush fb(Color(34, 255, 255, 255)); g.FillPath(&fb, &box);
+            Font lf(fam, 26, FontStyleRegular, UnitPixel), vf(fam, 42, bold, UnitPixel);
+            SolidBrush lb(Color(170, 255, 255, 255)), vb(Color(255, 255, 255, 255));
+            StringFormat f; f.SetFormatFlags(StringFormatFlagsNoWrap); f.SetTrimming(StringTrimmingEllipsisCharacter);
+            g.DrawString(widen(c.rows[i].first).c_str(), -1, &lf, RectF(bx + 26, by + 18, bw - 52, 40), &f, &lb);
+            g.DrawString(widen(c.rows[i].second).c_str(), -1, &vf, RectF(bx + 26, by + 58, bw - 52, 60), &f, &vb);
+        }
+    }
+    // signature : logo + « Glass »
+    {
+        REAL ly = H - 96;
+        Font ff(fam, 30, bold, UnitPixel); RectF r; StringFormat f;
+        g.MeasureString(L"Glass", -1, &ff, PointF(0, 0), &f, &r);
+        REAL total = 48 + 14 + r.Width, x = (W - total) / 2;
+        if (fs::path lp = logoPng(); !lp.empty()) {
+            Bitmap logo(lp.c_str());
+            if (logo.GetLastStatus() == Ok) g.DrawImage(&logo, RectF(x, ly, 48, 48));
+        }
+        SolidBrush b(Color(220, 255, 255, 255));
+        g.DrawString(L"Glass", -1, &ff, PointF(x + 62, ly + 24 - r.Height / 2), &b);
+    }
+
+    // fichier : Images\Glass\glass-<heure>.png
+    CLSID png{};
+    if (!pngClsid(png)) return false;
+    PWSTR pics = nullptr; fs::path dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, 0, nullptr, &pics))) { dir = fs::path(pics) / "Glass"; CoTaskMemFree(pics); }
+    else dir = g_dir;
+    std::error_code ec; fs::create_directories(dir, ec);
+    fs::path file = dir / ("glass-" + std::to_string(GetTickCount64()) + ".png");
+    bool saved = img.Save(file.c_str(), &png, nullptr) == Ok;
+    if (saved) savedTo = narrow(file.wstring());
+
+    // presse-papiers : PNG (Discord, navigateurs) et image classique (Paint, Word...)
+    bool copied = false;
+    if (OpenClipboard(g_hwnd)) {
+        EmptyClipboard();
+        if (IStream* st = SHCreateMemStream(nullptr, 0)) {
+            if (img.Save(st, &png, nullptr) == Ok) {
+                STATSTG ss{}; st->Stat(&ss, STATFLAG_NONAME);
+                ULONG n = (ULONG)ss.cbSize.QuadPart;
+                if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, n)) {
+                    LARGE_INTEGER z{}; st->Seek(z, STREAM_SEEK_SET, nullptr);
+                    ULONG rd = 0; st->Read(GlobalLock(hg), n, &rd); GlobalUnlock(hg);
+                    if (!SetClipboardData(RegisterClipboardFormatW(L"PNG"), hg)) GlobalFree(hg); else copied = true;
+                }
+            }
+            st->Release();
+        }
+        BitmapData bd; Rect all(0, 0, W, H);
+        if (img.LockBits(&all, ImageLockModeRead, PixelFormat32bppARGB, &bd) == Ok) {
+            size_t bytes = (size_t)W * H * 4;
+            if (HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + bytes)) {
+                auto* p = (BYTE*)GlobalLock(hg);
+                BITMAPINFOHEADER bi{sizeof bi, W, H, 1, 32, BI_RGB};  // de bas en haut
+                memcpy(p, &bi, sizeof bi);
+                for (int r = 0; r < H; r++) memcpy(p + sizeof bi + (size_t)(H - 1 - r) * W * 4, (BYTE*)bd.Scan0 + (size_t)r * bd.Stride, (size_t)W * 4);
+                GlobalUnlock(hg);
+                if (!SetClipboardData(CF_DIB, hg)) GlobalFree(hg); else copied = true;
+            }
+            img.UnlockBits(&bd);
+        }
+        CloseClipboard();
+    }
+    return saved || copied;
 }

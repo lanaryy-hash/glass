@@ -9,6 +9,7 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <UserNotifications/UserNotifications.h>
+#import <CoreText/CoreText.h>
 #include <OpenGL/gl3.h>
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -822,4 +823,86 @@ int main(int, char**) {
         glfwTerminate();
     }
     return 0;
+}
+
+// ---------- carte à partager : AppKit (dégradé, pochette arrondie), presse-papiers et ~/Pictures/Glass ----------
+static NSFont* cardFont(const std::string& file, CGFloat size, bool bold) {
+    if (!file.empty()) {
+        CFArrayRef ds = CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)[NSURL fileURLWithPath:ns(file)]);
+        if (ds && CFArrayGetCount(ds) > 0) {
+            NSFont* f = (__bridge_transfer NSFont*)CTFontCreateWithFontDescriptor((CTFontDescriptorRef)CFArrayGetValueAtIndex(ds, 0), size, nullptr);
+            CFRelease(ds);
+            if (f) return f;
+        }
+        if (ds) CFRelease(ds);
+    }
+    return bold ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size];
+}
+static void cardText(NSString* s, NSFont* f, CGFloat cx, CGFloat top, CGFloat maxW, NSColor* c, CGFloat H) {  // centré, rétréci pour tenir
+    NSDictionary* a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: c};
+    NSSize z = [s sizeWithAttributes:a];
+    while (z.width > maxW && f.pointSize > 14) { f = [NSFont fontWithDescriptor:f.fontDescriptor size:f.pointSize * 0.92]; a = @{NSFontAttributeName: f, NSForegroundColorAttributeName: c}; z = [s sizeWithAttributes:a]; }
+    [s drawAtPoint:NSMakePoint(cx - z.width / 2, H - top - z.height) withAttributes:a];  // repère AppKit : y vers le haut
+}
+bool plat::shareCard(const ShareCard& c, std::string& savedTo) {
+    const CGFloat W = 1080, H = 1350;
+    NSImage* cover = nil;
+    if (c.image.rfind("http", 0) == 0) { if (NSData* d = [NSData dataWithContentsOfURL:[NSURL URLWithString:ns(c.image)]]) cover = [[NSImage alloc] initWithData:d]; }
+    else if (!c.image.empty()) cover = [[NSImage alloc] initWithContentsOfFile:ns(c.image)];
+    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nullptr pixelsWide:(NSInteger)W pixelsHigh:(NSInteger)H bitsPerSample:8 samplesPerPixel:4
+                                                                     hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+    auto C = [](const float* v, float k, float a) { return [NSColor colorWithDeviceRed:std::min(1.f, v[0] * k) green:std::min(1.f, v[1] * k) blue:std::min(1.f, v[2] * k) alpha:a]; };
+    [[[NSGradient alloc] initWithStartingColor:C(c.c1, 1, 1) endingColor:C(c.c2, 1, 1)] drawInRect:NSMakeRect(0, 0, W, H) angle:-50];
+    [[[NSGradient alloc] initWithStartingColor:C(c.c1, 1.6f, 0.45f) endingColor:[NSColor clearColor]] drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(-300, H - 900, 1200, 1100)] relativeCenterPosition:NSZeroPoint];
+    NSFont *reg = cardFont(c.fontReg, 40, false), *bold = cardFont(c.fontBold, 72, true);
+    bool rows = !c.rows.empty();
+    CGFloat y = 90;
+    cardText(ns(c.kicker), [NSFont fontWithDescriptor:bold.fontDescriptor size:34], W / 2, y, 960, [NSColor colorWithWhite:1 alpha:0.78], H);
+    CGFloat cs = rows ? 460 : 720, cx = (W - cs) / 2, cy = y + 90;
+    NSRect box = NSMakeRect(cx, H - cy - cs, cs, cs);
+    NSBezierPath* clip = c.round ? [NSBezierPath bezierPathWithOvalInRect:box] : [NSBezierPath bezierPathWithRoundedRect:box xRadius:40 yRadius:40];
+    NSShadow* sh = [NSShadow new]; sh.shadowColor = [NSColor colorWithWhite:0 alpha:0.45]; sh.shadowBlurRadius = 40; sh.shadowOffset = NSMakeSize(0, -18);
+    [NSGraphicsContext saveGraphicsState]; [sh set]; [[NSColor colorWithWhite:0.1 alpha:1] setFill]; [clip fill]; [NSGraphicsContext restoreGraphicsState];
+    if (cover) {
+        [NSGraphicsContext saveGraphicsState]; [clip addClip];
+        NSSize is = cover.size; CGFloat s = std::min(is.width, is.height);
+        [cover drawInRect:box fromRect:NSMakeRect((is.width - s) / 2, (is.height - s) / 2, s, s) operation:NSCompositingOperationSourceOver fraction:1];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    y = cy + cs + 56;
+    cardText(ns(c.title), [NSFont fontWithDescriptor:bold.fontDescriptor size:rows ? 66 : 72], W / 2, y, 960, NSColor.whiteColor, H);
+    y += rows ? 100 : 110;
+    if (!c.sub.empty()) { cardText(ns(c.sub), reg, W / 2, y, 960, [NSColor colorWithWhite:1 alpha:0.75], H); y += 80; }
+    if (rows) {
+        CGFloat bw = 450, bh = 132, gx = 24, x0 = (W - bw * 2 - gx) / 2;
+        NSMutableParagraphStyle* ps = [NSMutableParagraphStyle new]; ps.lineBreakMode = NSLineBreakByTruncatingTail;
+        for (size_t i = 0; i < c.rows.size() && i < 4; i++) {
+            CGFloat bx = x0 + (bw + gx) * (i % 2), by = y + (bh + 20) * (i / 2);
+            [[NSColor colorWithWhite:1 alpha:0.13] setFill];
+            [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, H - by - bh, bw, bh) xRadius:26 yRadius:26] fill];
+            [ns(c.rows[i].first) drawInRect:NSMakeRect(bx + 26, H - by - 18 - 40, bw - 52, 40) withAttributes:@{NSFontAttributeName: [NSFont fontWithDescriptor:reg.fontDescriptor size:26], NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.67], NSParagraphStyleAttributeName: ps}];
+            [ns(c.rows[i].second) drawInRect:NSMakeRect(bx + 26, H - by - 58 - 60, bw - 52, 60) withAttributes:@{NSFontAttributeName: [NSFont fontWithDescriptor:bold.fontDescriptor size:42], NSForegroundColorAttributeName: NSColor.whiteColor, NSParagraphStyleAttributeName: ps}];
+        }
+    }
+    {   // signature : icône de l'app + « Glass »
+        NSDictionary* a = @{NSFontAttributeName: [NSFont fontWithDescriptor:bold.fontDescriptor size:30], NSForegroundColorAttributeName: [NSColor colorWithWhite:1 alpha:0.86]};
+        NSSize z = [@"Glass" sizeWithAttributes:a];
+        CGFloat total = 48 + 14 + z.width, x = (W - total) / 2, ly = 96 - 48;
+        [NSApp.applicationIconImage drawInRect:NSMakeRect(x, ly, 48, 48)];
+        [@"Glass" drawAtPoint:NSMakePoint(x + 62, ly + 24 - z.height / 2) withAttributes:a];
+    }
+    [NSGraphicsContext restoreGraphicsState];
+    NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png) return false;
+    NSString* dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Pictures/Glass"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString* file = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"glass-%lld.png", (long long)([NSDate date].timeIntervalSince1970 * 1000)]];
+    if ([png writeToFile:file atomically:YES]) savedTo = file.UTF8String;
+    dispatch_sync(dispatch_get_main_queue(), ^{  // le presse-papiers depuis le thread principal
+        NSPasteboard* pb = NSPasteboard.generalPasteboard; [pb clearContents];
+        [pb setData:png forType:NSPasteboardTypePNG];
+    });
+    return true;
 }

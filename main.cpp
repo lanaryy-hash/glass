@@ -381,6 +381,33 @@ static void spWrite(const char* method, const std::string& path, const json& bod
     send({{"cmd", "api"}, {"id", {{"done", done}, {"list", list}}}, {"method", method}, {"path", path}, {"body", body}});
 }
 static bool isSpotifyTrack(const Track& t) { return t.uri.rfind("spotify:track:", 0) == 0; }
+// ---------- copier une liste vers ton compte Spotify : titres retrouvés un par un, playlist créée, titres ajoutés par 100 ----------
+struct CopyJob { std::string name; std::vector<std::string> uris; int pending = 0; bool busy = false; };
+static CopyJob g_copy;
+static std::string firstArtist(const std::string& a);
+static void copyCreate() {  // g_mx tenu : tous les titres ont une réponse
+    std::vector<std::string> u;
+    for (auto& x : g_copy.uris) if (!x.empty() && std::find(u.begin(), u.end(), x) == u.end()) u.push_back(x);
+    if (u.empty()) { g_copy.busy = false; g_status = "Copy to Spotify: no song found on Spotify"; return; }
+    g_copy.uris = u;
+    g_status = "Copy to Spotify: creating the playlist...";
+    send({{"cmd", "api"}, {"id", {{"copy", "create"}}}, {"method", "POST"}, {"path", "/v1/me/playlists"},
+          {"body", {{"name", g_copy.name}, {"description", "Copied from Glass"}, {"public", false}}}});
+}
+static void copyToSpotify(const List& l) {  // g_mx tenu
+    if (!g_webOk) { g_status = "Connect your Spotify account first (Settings)"; return; }
+    if (g_copy.busy) { g_status = "Copy to Spotify: already copying a playlist"; return; }
+    g_copy = {l.name, std::vector<std::string>(l.tracks.size()), 0, true};
+    for (size_t i = 0; i < l.tracks.size(); i++) {
+        const Track& t = l.tracks[i];
+        if (isSpotifyTrack(t)) { g_copy.uris[i] = t.uri; continue; }
+        g_copy.pending++;  // pas un titre Spotify : on le cherche (même artiste exigé, comme pour les radios)
+        send({{"cmd", "get"}, {"id", "copy:" + std::to_string(i) + "\n" + firstArtist(t.artist)},
+              {"path", "/v1/search?type=track&limit=1&q=" + urlEnc("track:" + t.title + " artist:" + firstArtist(t.artist))}});
+    }
+    g_status = "Copy to Spotify: finding " + std::to_string(g_copy.pending) + " songs...";
+    if (!g_copy.pending) copyCreate();
+}
 static bool inList(const char* list, const std::string& uri) {
     List* l = findList(list);
     return l && std::any_of(l->tracks.begin(), l->tracks.end(), [&](const Track& t) { return t.uri == uri; });
@@ -1000,6 +1027,16 @@ static void onEngine(const std::string& line) try {
                     if (byArtist(t, l->uri.substr(10)) && std::none_of(l->tracks.begin(), l->tracks.end(), [&](const Track& y) { return y.uri == jstr(t, "uri"); }))
                         l->tracks.push_back(spTrack(t));
             }
+        } else if (id.rfind("copy:", 0) == 0 && g_copy.busy) {  // un titre de la liste à copier, cherché sur Spotify
+            size_t nl = id.find('\n'), i = std::stoul(id.substr(5, nl - 5));
+            std::string want = lower(id.substr(nl + 1));
+            const json& items = d["tracks"]["items"];
+            if (items.is_array() && !items.empty() && i < g_copy.uris.size()) {
+                std::string got;
+                for (auto& a : items[0]["artists"]) got += lower(jstr(a, "name")) + ", ";
+                if (want.empty() || got.find(want) != std::string::npos) g_copy.uris[i] = jstr(items[0], "uri");
+            }
+            if (--g_copy.pending <= 0) copyCreate();
         } else if (id.rfind("match:", 0) == 0) {  // un titre Deezer trouvé sur Spotify (spMatch)
             const json& items = d["tracks"]["items"];
             if (items.is_array() && !items.empty()) applyMatch(id.substr(6), spTrack(items[0]));
@@ -1021,6 +1058,26 @@ static void onEngine(const std::string& line) try {
         else if (g_webOk && g_status.rfind("Approve", 0) == 0) g_status = "Official Spotify connected";
     } else if (ev == "token") {
         wvPost({{"token", jstr(j, "token")}});
+    } else if (ev == "api" && j["id"].is_object() && j["id"].contains("copy")) {  // copie vers Spotify : playlist créée, puis titres ajoutés
+        int st = (int)jnum(j, "status");
+        std::string step = jstr(j["id"], "copy");
+        if (st < 200 || st >= 300) {
+            g_copy.busy = false;
+            std::string why = jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg");
+            g_status = st == 401 || st == 403 ? "Spotify refused the copy (" + why + "): Settings > Playback > \"Allow changes\"" : "Copy to Spotify: " + why;
+        } else if (step == "create") {
+            std::string pid = j.contains("data") ? jstr(j["data"], "id") : "";
+            if (pid.empty()) { g_copy.busy = false; g_status = "Copy to Spotify: no playlist id returned"; return; }
+            for (size_t k = 0; k < g_copy.uris.size(); k += 100) {  // 100 titres maximum par appel
+                json batch(std::vector<std::string>(g_copy.uris.begin() + k, g_copy.uris.begin() + std::min(k + 100, g_copy.uris.size())));
+                send({{"cmd", "api"}, {"id", {{"copy", k + 100 >= g_copy.uris.size() ? "last" : "add"}}}, {"method", "POST"},
+                      {"path", "/v1/playlists/" + pid + "/tracks"}, {"body", {{"uris", batch}}}});
+            }
+        } else if (step == "last") {
+            g_copy.busy = false;
+            g_status = "Copied to Spotify: \"" + g_copy.name + "\", " + std::to_string(g_copy.uris.size()) + " songs";
+            send({{"cmd", "library"}});  // la nouvelle playlist apparaît dans la barre de gauche
+        }
     } else if (ev == "api" && j["id"].is_object()) {  // modification de ton compte Spotify (spWrite)
         const json& id = j["id"];
         int st = (int)jnum(j, "status");
@@ -3622,6 +3679,7 @@ static void sidebarItem(List& l, int index) {
         if (ImGui::MenuItem("Play")) { if (!l.tracks.empty()) play(l.uri, 0); }
         if (ImGui::MenuItem("Add to queue")) for (auto& t : l.tracks) g_queue.push_back(t);
         if (l.loaded && !l.tracks.empty() && l.uri.rfind("radio:", 0) != 0 && ImGui::MenuItem("Start radio")) g_radioArtists = topArtists(l);
+        if (l.loaded && !l.tracks.empty() && !l.editable && l.uri != "spotify:collection" && ImGui::MenuItem("Copy to Spotify")) copyToSpotify(l);
         if (l.uri != "local" && ImGui::MenuItem("Download for offline listening")) downloadAll(l);
         auto& pins = g_set.pinned;
         auto pin = std::find(pins.begin(), pins.end(), l.uri);
@@ -4624,12 +4682,41 @@ static void settingsView() {
     if (changed) { applyStyle(); saveSettings(); }
 }
 
+// Carte à partager : couleurs du thème, police de Glass ; dessinée et copiée en arrière-plan (téléchargement de la pochette).
+static plat::ShareCard makeCard(const std::string& kicker, const std::string& title, const std::string& sub, const std::string& image, bool round) {
+    plat::ShareCard c;
+    c.kicker = kicker; c.title = title; c.sub = sub; c.image = image; c.round = round;
+    float h, sa, v;
+    ImVec4 a = acc();
+    ImGui::ColorConvertRGBtoHSV(a.x, a.y, a.z, h, sa, v);
+    ImGui::ColorConvertHSVtoRGB(h, std::max(sa, 0.45f), 0.42f, c.c1[0], c.c1[1], c.c1[2]);
+    ImGui::ColorConvertHSVtoRGB(fmodf(h + 0.3f, 1), std::max(sa, 0.45f) * 0.9f, 0.10f, c.c2[0], c.c2[1], c.c2[2]);
+    for (auto& f : kUIFonts)
+        if (g_set.font == f.id && *f.reg) {
+            std::error_code ec;
+            if (fs::exists(fontPath(f.reg), ec)) c.fontReg = fontPath(f.reg).u8string();
+            if (fs::exists(fontPath(f.bold), ec)) c.fontBold = fontPath(f.bold).u8string();
+        }
+    return c;
+}
+static void shareCard(const plat::ShareCard& c) {  // g_mx tenu
+    g_status = "Making your card...";
+    std::thread([c] {
+        std::string file;
+        bool ok = plat::shareCard(c, file);
+        std::lock_guard lk(g_mx);
+        g_status = ok ? "Card copied: paste it anywhere (Ctrl+V)" + (file.empty() ? std::string() : " - also saved in " + fs::path(file).parent_path().string()) : "Couldn't make the card";
+        wake();
+    }).detach();
+}
+
 // Menu clic droit d'un titre (toutes les listes).
 static void trackMenu(List& l, int i, int& removeAt) {
     Track t = l.tracks[i];
     if (ImGui::MenuItem("Play next")) g_queue.push_front(t);
     if (ImGui::MenuItem("Add to queue")) g_queue.push_back(t);
-    if (!t.title.empty() && ImGui::MenuItem("Start radio")) g_radioFrom = t;  // créée plus tard : g_lists ne doit pas bouger pendant qu'on parcourt une liste
+    if (!t.title.empty() && ImGui::MenuItem("Start radio")) g_radioFrom = t;
+    if (!t.title.empty() && ImGui::MenuItem("Share card")) shareCard(makeCard(g_has && g_cur.uri == t.uri ? "NOW PLAYING" : "LISTEN TO THIS", t.title, t.artist, t.image, false));  // créée plus tard : g_lists ne doit pas bouger pendant qu'on parcourt une liste
     if (ImGui::MenuItem(isFav(t.uri) ? "Remove from favorites" : "Add to favorites")) toggleFav(t);
     if (ImGui::BeginMenu("Add to playlist")) {
         for (auto& p : g_lists) if (p.own && canAdd(p, t) && ImGui::MenuItem(p.name.c_str())) addToList(p, t);
@@ -5123,6 +5210,53 @@ static void homeView() {
             ImGui::PopID();
         }
         if (pick >= 0) play(r->uri, pick);  // un titre récent : clic = on l'écoute
+    }
+
+    // « ce jour-là » : ce que tu écoutais il y a un an, sinon il y a un mois, sinon il y a une semaine (le jour même)
+    {
+        static size_t seenN = (size_t)-1; static int seenDay = -1;
+        static std::vector<Track> past; static std::string label;
+        if (seenN != g_history.size() || seenDay != d.tm_yday) {  // recalculé seulement si l'historique ou le jour change
+            seenN = g_history.size(); seenDay = d.tm_yday;
+            past.clear(); label.clear();
+            struct Ago { int y, m, dd; const char* name; };
+            for (Ago a : {Ago{1, 0, 0, "On this day, a year ago"}, Ago{0, 1, 0, "A month ago today"}, Ago{0, 0, 7, "A week ago today"}}) {
+                std::tm w = d; w.tm_year -= a.y; w.tm_mon -= a.m; w.tm_mday -= a.dd; w.tm_hour = 12; w.tm_min = w.tm_sec = 0;
+                std::mktime(&w);  // normalise (ex. 31 mars - 1 mois)
+                std::map<std::string, std::pair<int, Track>> n;  // titre -> écoutes ce jour-là
+                for (auto& pl : g_history) {
+                    std::time_t pt = (std::time_t)pl.t; std::tm x = *std::localtime(&pt);
+                    if (x.tm_year == w.tm_year && x.tm_yday == w.tm_yday) {
+                        auto& e = n[pl.uri]; e.first++; e.second = Track{pl.uri, pl.title, pl.artist, "", pl.image, 0};
+                    }
+                }
+                if (n.empty()) continue;
+                std::vector<std::pair<int, Track>> v;
+                for (auto& [u, e] : n) v.push_back(e);
+                std::stable_sort(v.begin(), v.end(), [](auto& x, auto& y) { return x.first > y.first; });  // les plus écoutés ce jour-là d'abord
+                for (auto& e : v) past.push_back(e.second);
+                label = a.name;
+                break;
+            }
+        }
+        if (!past.empty()) {
+            bool all = false;
+            shelfTitle(label.c_str(), "Play all", &all);
+            int pick = all ? 0 : -1;
+            for (int i = 0; i < std::min(per, (int)past.size()); i++) {
+                const Track& t = past[i];
+                if (i) ImGui::SameLine(0, g2);
+                ImGui::PushID(1500 + i);
+                if (shelfCard("o", t.image, "", t.title, t.artist, cs, false)) pick = i;
+                ImGui::PopID();
+            }
+            if (pick >= 0) {
+                List l{"glass:onthisday", label};
+                l.tracks = past; l.hidden = l.loaded = l.requested = true;
+                if (List* old = findList(l.uri)) *old = std::move(l); else g_lists.push_back(std::move(l));
+                play("glass:onthisday", pick);
+            }
+        }
     }
 
     if (!as.empty()) {
@@ -6386,8 +6520,8 @@ static void wrappedView(ImGuiViewport* vp) {
         // actions
         float e = E(1.8f);
         if (e > 0.5f) {
-            float bw = 230 * S, bh = 44 * S, gx = 14 * S;
-            ImGui::SetCursorScreenPos({cx - bw - gx / 2, q.y + chh + 26 * S});
+            float bw = 200 * S, bh = 44 * S, gx = 14 * S;
+            ImGui::SetCursorScreenPos({cx - bw * 1.5f - gx, q.y + chh + 26 * S});
             ImGui::PushStyleColor(ImGuiCol_Button, a4); ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{0, 0, 0, 1});
             if (ImGui::Button("Play my top songs", {bw, bh})) {
                 List l{"stats:wrapped", "Wrapped " + g_wrYear};
@@ -6400,6 +6534,14 @@ static void wrappedView(ImGuiViewport* vp) {
             ImGui::PopStyleColor(2);
             ImGui::SameLine(0, gx);
             if (ImGui::Button("Save as a playlist", {bw, bh})) { savePlaylist("Wrapped " + g_wrYear, g_wr); close = true; }
+            ImGui::SameLine(0, gx);
+            if (ImGui::Button("Share", {bw, bh})) {  // image : ton artiste n°1 et tes chiffres de l'année
+                std::string g = topGenre(g_wr);
+                plat::ShareCard c = makeCard("MY " + g_wrYear + " WRAPPED", g_wr.arts[0].first, "my #1 artist", artistPic(g_wr.arts[0].first), true);
+                c.rows = {{"Top song", g_wr.songs[0].second.last.title}, {"Minutes listened", fmtNum(g_wr.total / 60000)},
+                          {"Top genre", g.empty() ? "-" : g}, {"Songs played", fmtNum(g_wr.plays)}};
+                shareCard(c);
+            }
         }
         break;
     }
