@@ -873,6 +873,33 @@ static fs::path logoPng() {
     return f;
 }
 
+// Raccourci « Glass » du menu Démarrer, avec l'identité des notifications : les interfaces qui remplacent celles de Windows
+// (Seelen UI...) y prennent le logo au lieu du registre. Réécrit seulement s'il manque ou pointe vers une autre copie de Glass.
+static void startMenuShortcut() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    wchar_t exe[MAX_PATH] = {}, cur[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    PWSTR dir = nullptr; IShellLinkW* ln = nullptr; IPersistFile* pf = nullptr; IPropertyStore* ps = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &dir)) && SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ln)))
+        && SUCCEEDED(ln->QueryInterface(IID_PPV_ARGS(&pf)))) {
+        std::wstring lnk = std::wstring(dir) + L"\\Glass.lnk";
+        if (SUCCEEDED(pf->Load(lnk.c_str(), STGM_READ))) ln->GetPath(cur, MAX_PATH, nullptr, 0);
+        PROPVARIANT id;
+        if (_wcsicmp(cur, exe) && SUCCEEDED(ln->QueryInterface(IID_PPV_ARGS(&ps))) && SUCCEEDED(InitPropVariantFromString(L"Glass.Player", &id))) {
+            ln->SetPath(exe);
+            ln->SetWorkingDirectory(fs::path(exe).parent_path().c_str());
+            ln->SetIconLocation(exe, 0);
+            ps->SetValue(PKEY_AppUserModel_ID, id);
+            ps->Commit();
+            pf->Save(lnk.c_str(), TRUE);
+            PropVariantClear(&id);
+        }
+    }
+    for (IUnknown* u : std::initializer_list<IUnknown*>{ps, pf, ln}) if (u) u->Release();
+    CoTaskMemFree(dir);
+    CoUninitialize();
+}
+
 // Le toast affiché : gardé pour recevoir les clics sur ses boutons tant que Glass tourne.
 static winrt::Windows::UI::Notifications::ToastNotification g_toast{nullptr};
 static std::mutex g_toastMx;
@@ -893,6 +920,7 @@ void plat::notify(const std::string& title, const std::string& artist, const std
                 std::wstring icon = logoPng().wstring();  // logo à côté de « Glass » en haut de la notification
                 if (!icon.empty()) RegSetValueExW(k, L"IconUri", 0, REG_SZ, (const BYTE*)icon.c_str(), (DWORD)((icon.size() + 1) * sizeof(wchar_t)));
                 RegCloseKey(k);
+                std::thread(startMenuShortcut).join();  // son propre thread : les raccourcis veulent un autre mode COM que les notifications
                 return true;
             }();
             if (!registered) return;
