@@ -81,13 +81,14 @@ bool wallpaperUV(ImVec2& uv0, ImVec2& uv1);  // partie du fond d'écran derrièr
 
 void openUrl(const std::string& url);  // lien ou dossier
 void setAppIcon(const uint8_t* px, int w, int h);  // icône de la fenêtre / barre des tâches / Dock (nullptr = d'origine)
+void restart();                                    // ferme Glass et le relance
 std::string installUpdate(const fs::path& zip);    // remplace Glass par la version du zip et relance ; "" si OK, sinon l'erreur
 void setMediaKeys(bool on);
 int setHotkeys(const int* hk, int n);  // n raccourcis globaux (modificateurs 1 Ctrl 2 Maj 4 Alt 8 Win, touche ImGuiKey) ; bits = ceux refusés (déjà pris)
 void setDesktopBg(bool on);            // fond animé sur le bureau, derrière les icônes (Windows)
 void setStartup(bool on);
 void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
-void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image);  // notification « nouveau titre » (image : pochette http...)
+void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image, bool release = false);  // release : nouvelle sortie, montrée même si Glass est devant ; notification « nouveau titre » (image : pochette http...)
 // Carte à partager (1080 x 1350) : dessinée, copiée dans le presse-papiers et enregistrée dans Images/Glass. Bloquant (thread à part).
 struct ShareCard {
     std::string image;                  // pochette ou photo (http... ou fichier)

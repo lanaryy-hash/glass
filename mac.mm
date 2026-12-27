@@ -588,7 +588,7 @@ std::vector<fs::path> plat::pick(int kind) {
     p.canChooseDirectories = kind == 2;
     p.allowsMultipleSelection = kind == 1;
     if (kind == 1) p.allowedContentTypes = @[UTTypeAudio];
-    if (kind >= 3 && kind != 6) p.allowedContentTypes = @[UTTypeImage];  // 6 : thème Glass (.glasstheme), sans filtre
+    if (kind >= 3 && kind != 6 && kind != 10) p.allowedContentTypes = @[UTTypeImage];  // 6 : thème Glass (.glasstheme), sans filtre
     std::vector<fs::path> out;
     if ([p runModal] == NSModalResponseOK)
         for (NSURL* u in p.URLs) out.push_back(u.path.UTF8String);
@@ -668,6 +668,13 @@ void plat::setAppIcon(const uint8_t* px, int w, int h) {
     NSApp.applicationIconImage = img;
 }
 
+void plat::restart() {
+    std::string app = [NSBundle mainBundle].bundlePath.UTF8String;
+    spawn({"/bin/sh", "-c", "sleep 1.5; /usr/bin/open \"$0\"", app}, -1, -1, false);  // relance quand celle-ci est fermée
+    glfwSetWindowShouldClose(g_win, GLFW_TRUE);
+    plat::wake();
+}
+
 // Mise à jour : nouvelle Glass.app à côté de l'ancienne, « xattr -cr » fait pour toi (sinon le Mac la bloque), échange, relance.
 std::string plat::installUpdate(const fs::path& zip) {
     fs::path app = [NSBundle mainBundle].bundlePath.UTF8String, tmp = app.parent_path() / "Glass-update";
@@ -686,9 +693,7 @@ std::string plat::installUpdate(const fs::path& zip) {
     fs::remove_all(old, ec);
     fs::remove_all(tmp, ec);
     fs::remove(zip, ec);
-    spawn({"/bin/sh", "-c", "sleep 1.5; /usr/bin/open \"$0\"", app.string()}, -1, -1, false);  // relance quand celle-ci est fermée
-    glfwSetWindowShouldClose(g_win, GLFW_TRUE);
-    plat::wake();
+    restart();
     return "";
 }
 
@@ -713,8 +718,8 @@ void plat::setStartup(bool on) {
 }
 
 // Notification « nouveau titre » : seulement quand Glass n'est pas devant ; remplace la précédente (même identifiant).
-void plat::notify(const std::string& title, const std::string& text, const std::string& album, const std::string& image) {
-    if ([NSApp isActive]) return;  // tu regardes déjà Glass
+void plat::notify(const std::string& title, const std::string& text, const std::string& album, const std::string& image, bool release) {
+    if (!release && [NSApp isActive]) return;  // tu regardes déjà Glass
     UNUserNotificationCenter* c = [UNUserNotificationCenter currentNotificationCenter];
     static dispatch_once_t asked;
     dispatch_once(&asked, ^{ [c requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL, NSError*) {}]; });
@@ -728,7 +733,7 @@ void plat::notify(const std::string& title, const std::string& text, const std::
             if (d && [d writeToURL:f atomically:YES])
                 if (UNNotificationAttachment* a = [UNNotificationAttachment attachmentWithIdentifier:@"cover" URL:f options:nil error:nil]) m.attachments = @[a];
         }
-        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:@"glass.track" content:m trigger:nil] withCompletionHandler:nil];
+        [c addNotificationRequest:[UNNotificationRequest requestWithIdentifier:(release ? @"glass.release" : @"glass.track") content:m trigger:nil] withCompletionHandler:nil];
     });
 }
 

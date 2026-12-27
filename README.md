@@ -30,6 +30,8 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Library** — pin, rename, change covers, duplicate; drag songs onto playlists; sort by any column.
 - **Add a link** (+ button) — Spotify, Apple Music, SoundCloud or YouTube playlists, albums, songs and profiles.
 - **Search** (Ctrl+F) — your lists plus the Spotify catalog (or Apple Music when Spotify is not connected), with artist pages. Artist and song suggestions (with photos) while you type, and your recent searches.
+- **Quick search** (Ctrl+K) — a bar in the middle of the screen: type a few letters to play a song, open a playlist or an artist, change theme or jump to a setting, all from the keyboard.
+- **New releases** — on Home, the latest albums and singles of your artists, with a notification when one of them releases something.
 - **Back / forward** — arrows at the top, mouse side buttons or Alt+arrows; each page keeps its scroll position.
 - **Custom radios** — the RADIO section (+): from a song, an artist and/or a style. Or right-click a song or a playlist > *Start radio*. Radios never end: new songs are added before the last one. Songs are picked with Deezer's public catalog and played on Spotify (or Apple Music) when found.
 - **Copy to Spotify** — right-click any playlist (YouTube, SoundCloud, Glass…) to recreate it on your Spotify account.
@@ -50,9 +52,10 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
 - **Discord** — "Listening to" status on your profile.
 - **Notifications** — on song change (when Glass isn't in front), with the cover; on Windows also Previous / Pause / Next buttons. Song and cover in the Windows media overlay.
+- **Full backup** — Settings > Window and system: one file with your settings, playlists, themes, lyrics and listening history, to get everything back on another computer (accounts and music files not included).
 - **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, tray icon, start with Windows.
 
-Shortcuts: Space, Ctrl+arrows, Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
+Shortcuts: Space, Ctrl+arrows, Ctrl+K (quick search), Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
 
 ## Performance
 

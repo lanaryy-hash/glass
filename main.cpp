@@ -55,6 +55,7 @@ struct Settings {
     bool accentAuto = false, autoLyrics = true;  // couleur prise sur la pochette ; paroles générées si introuvables
     int fade = 0;                                // fondu enchaîné entre les titres (secondes, 0 = aucun)
     bool discord = true;                         // statut « Écoute » sur Discord
+    bool notifyRel = true;                       // notification quand un de tes artistes sort quelque chose
     bool notify = true;                          // notification au changement de titre, quand Glass n'est pas devant
     bool radio = true;                           // à la fin d'une liste : des titres proches
     bool alignLyrics = true;                     // l'IA écoute le titre une fois pour caler les paroles trouvées sur le son
@@ -150,7 +151,7 @@ static double g_spPos = 0, g_spT = 0, g_spDur = 0;
 static std::vector<std::pair<int, std::string>> g_wvOut;  // messages JSON pour les pages (postés depuis le thread de la fenêtre)
 
 // interface
-static bool g_scrollEq = false;         // Settings ouvert sur l'égaliseur (menu « ... » du lecteur)
+static std::string g_goSection;         // Settings : partie à montrer à l'ouverture (menu « ... » du lecteur, recherche rapide)
 static int g_pick = 0;                  // boîtes de dialogue (hors du verrou) : 1 fichiers, 2 dossier, 3 image de pochette, 4 logo, 5 fond Evangelion, 6 importer un thème, 7 exporter un thème, 8 pochette d'un titre
 static std::string g_pickUri;           // liste dont on choisit la pochette
 static bool g_full = false;             // lecteur plein écran (façon Apple Music)
@@ -218,7 +219,7 @@ static bool isSoundcloud(const std::string& uri) { return uri.rfind("https://sou
 // YouTube : lien de playlist ou de vidéo ; titres "youtube:video:<id>"
 static bool isYoutube(const std::string& uri) { return uri.rfind("https://www.youtube.com/", 0) == 0 || uri.rfind("https://music.youtube.com/", 0) == 0; }
 static bool isApple(const std::string& uri) { return uri.rfind("https://music.apple.com/", 0) == 0 || uri.rfind("am:", 0) == 0; }
-static bool isAlbum(const std::string& uri) { return uri.rfind("spotify:album", 0) == 0 || (isApple(uri) && uri.find("/album/") != std::string::npos); }
+static bool isAlbum(const std::string& uri) { return uri.rfind("spotify:album", 0) == 0 || uri.rfind("deezer:album:", 0) == 0 || (isApple(uri) && uri.find("/album/") != std::string::npos); }
 
 // ---------- persistance ----------
 static void saveSettings() {
@@ -231,7 +232,7 @@ static void saveSettings() {
               {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
-              {"notify", s.notify},
+              {"notify", s.notify}, {"notifyRel", s.notifyRel},
               {"eq", std::vector<float>(s.eq, s.eq + 10)}, {"eqOn", s.eqOn}, {"eqPreset", s.eqPreset}};
     std::ofstream((g_dir / "settings.json")) << j.dump(1);
 }
@@ -251,7 +252,7 @@ static void loadSettings() {
     get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
-    get("notify", s.notify);
+    get("notify", s.notify); get("notifyRel", s.notifyRel);
     if (j.contains("eq") && j["eq"].is_array() && j["eq"].size() == 10)
         for (int i = 0; i < 10; i++) if (j["eq"][i].is_number()) s.eq[i] = std::clamp(j["eq"][i].get<float>(), -12.f, 12.f);
     for (int i = 0; i < 3; i++) {
@@ -946,9 +947,24 @@ static void loadCatalogList(List& l) {  // g_mx tenu : titres d'une page d'artis
 static void send(const json& j) { plat::engineSend(j.dump() + "\n"); }
 static void amPost(const json& j);
 
+static bool deezerTrack(const json& x, Track& t);
 static void requestTracks(List& l) {
     if (l.requested || l.own || l.uri == "local" || l.uri == "search") return;
     if (l.uri.rfind("artist:", 0) == 0 || l.uri.rfind("itunes:album:", 0) == 0) { l.requested = true; loadCatalogList(l); return; }
+    if (l.uri.rfind("deezer:album:", 0) == 0) {  // nouvelle sortie
+        l.requested = true;
+        std::thread([uri = l.uri] {
+            json r = json::parse(plat::httpGet("https://api.deezer.com/album/" + uri.substr(13) + "/tracks?limit=200"), nullptr, false);
+            std::vector<Track> tracks;
+            for (auto& x : jget(r, "data")) if (Track t; deezerTrack(x, t)) tracks.push_back(t);
+            std::string name, image;
+            { std::lock_guard lk(g_mx); if (List* a = findList(uri)) { name = a->name; image = a->image; } }
+            fillList(uri, name, image, tracks, "Couldn't load this release");
+            std::lock_guard lk(g_mx);
+            spMatch(uri);  // versions Spotify ou Apple Music si tu y es connecté
+        }).detach();
+        return;
+    }
     if (l.uri.rfind("am:", 0) == 0) { if (g_amAuth) { l.requested = true; amPost({{"cmd", "list"}, {"id", l.uri.substr(3)}}); } return; }
     if (isApple(l.uri)) { l.requested = true; loadApple(l.uri); return; }
     if (l.uri.rfind("foryou:", 0) == 0) {  // pour toi (du jour) : la radio de tes 3 artistes du mois, sans ce que tu as déjà écouté
@@ -5526,6 +5542,107 @@ static std::string importTheme(const fs::path& file) {  // g_mx tenu
     return "Theme \"" + m.name + "\" imported";
 }
 
+// ---------- sauvegarde complète : un seul fichier (JSON, contenus en base64) ----------
+// Jamais dedans : les sessions (SoundCloud, Spotify, sites web), le cache et la musique elle-même.
+static const char* const kBackupFiles[] = {"settings.json", "playlists.txt", "local.txt", "extras.json", "myplaylists.json", "overrides.json", "history.jsonl", "releases.json"};
+static json g_restore;  // sauvegarde choisie, en attente de confirmation
+static bool g_openRestore = false;
+
+static bool isImageFile(const std::string& s) {
+    std::string e = lower(s.substr(std::min(s.size(), s.rfind('.'))));
+    return e == ".jpg" || e == ".jpeg" || e == ".png" || e == ".bmp" || e == ".gif" || e == ".webp";
+}
+static void eachString(json& j, const std::function<void(std::string&)>& f) {
+    if (j.is_string()) f(j.get_ref<std::string&>());
+    else if (j.is_structured()) for (auto& x : j) eachString(x, f);
+}
+
+static std::string backupTo(const fs::path& folder) {  // g_mx tenu
+    saveSettings();
+    json files = json::object();
+    auto add = [&](const std::string& rel) {
+        fs::path p = g_dir / upath(rel);
+        if (!fileExists(p)) return;
+        std::string s = readFile(p);
+        std::string ext = ustr(p.extension());
+        json j = ext == ".json" || ext == ".glasstheme" ? json::parse(s, nullptr, false) : json();
+        if (j.is_structured()) {  // images à toi (fond, pochettes, logo) : copiées, et leur chemin remplacé car il change d'un PC à l'autre
+            eachString(j, [&](std::string& v) {
+                if (v.size() > 1000 || v.find("://") != std::string::npos || !isImageFile(v) || !upath(v).is_absolute() || !fileExists(upath(v))) return;
+                std::string img = readFile(upath(v));
+                std::string name = "images/" + std::to_string(std::hash<std::string>{}(img)) + lower(v.substr(v.rfind('.')));
+                if (!files.contains(name)) files[name] = base64(img);
+                v = "@glass/" + name;
+            });
+            s = j.dump();
+        }
+        files[rel] = base64(s);
+    };
+    for (const char* f : kBackupFiles) add(f);
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(themeDir(), ec)) if (e.path().extension() == ".glasstheme") add("themes/" + ustr(e.path().filename()));
+    for (auto& e : fs::directory_iterator(g_dir / "lyrics", ec)) if (e.path().extension() == ".lrc" || e.path().extension() == ".json") add("lyrics/" + ustr(e.path().filename()));
+    std::time_t tt = std::time(nullptr);
+    char day[32];
+    std::strftime(day, sizeof day, "%Y-%m-%d %H-%M", std::localtime(&tt));
+    fs::path out = folder / upath(std::string("Glass ") + day + ".glassbackup");
+    std::ofstream o(out, std::ios::binary);
+    o << json{{"glassBackup", 1}, {"date", day}, {"files", std::move(files)}}.dump();
+    o.close();
+    return o ? "Backup saved: " + ustr(out) : "Couldn't save the backup in this folder";
+}
+
+static bool backupName(const std::string& n) {  // un fichier de sauvegarde peut venir de n'importe où : rien hors des endroits prévus
+    for (const char* f : kBackupFiles) if (n == f) return true;
+    size_t s = n.find('/');
+    if (s == std::string::npos || s + 1 >= n.size() || n.find_first_of("/\\:", s + 1) != std::string::npos || n.find("..") != std::string::npos) return false;
+    std::string dir = n.substr(0, s), ext = ustr(upath(n).extension());
+    return (dir == "themes" && ext == ".glasstheme") || (dir == "lyrics" && (ext == ".lrc" || ext == ".json")) || (dir == "images" && isImageFile(n));
+}
+
+// Prépare les fichiers dans « restore » ; ils ne prennent leur place qu'au prochain lancement (sinon Glass les réécrirait en se fermant).
+static bool stageRestore(json& b) {
+    std::error_code ec;
+    fs::path tmp = g_dir / "restore";
+    fs::remove_all(tmp, ec);
+    for (auto& [name, v] : b["files"].items()) {
+        if (!backupName(name) || !v.is_string()) continue;
+        std::string s = unbase64(v.get<std::string>());
+        fs::path p = tmp / upath(name);
+        if (p.extension() == ".json" || p.extension() == ".glasstheme") {
+            json j = json::parse(s, nullptr, false);
+            if (j.is_discarded()) continue;
+            eachString(j, [](std::string& x) { if (x.rfind("@glass/", 0) == 0 && backupName(x.substr(7))) x = ustr((g_dir / upath(x.substr(7))).make_preferred()); });
+            s = j.dump(1);
+        }
+        fs::create_directories(p.parent_path(), ec);
+        std::ofstream o(p, std::ios::binary);
+        o << s;
+        o.close();
+        if (!o) { fs::remove_all(tmp, ec); return false; }
+    }
+    std::ofstream done(tmp / "ready");  // écrit en dernier : une préparation interrompue est ignorée
+    done << "1";
+    done.close();
+    return (bool)done;
+}
+
+static void finishRestore() {  // au lancement, avant de lire quoi que ce soit ; les anciens fichiers sont gardés dans « before-restore ... »
+    std::error_code ec;
+    fs::path tmp = g_dir / "restore", old = g_dir / ("before-restore " + std::to_string(nowId() / 1000));
+    if (fileExists(tmp / "ready")) {
+        std::vector<fs::path> rel;
+        for (auto& e : fs::recursive_directory_iterator(tmp, ec)) if (e.is_regular_file(ec) && e.path().filename() != "ready") rel.push_back(e.path().lexically_relative(tmp));
+        for (auto& r : rel) {
+            fs::create_directories((old / r).parent_path(), ec);
+            fs::create_directories((g_dir / r).parent_path(), ec);
+            if (fileExists(g_dir / r)) { fs::copy_file(g_dir / r, old / r, ec); if (ec) continue; }  // pas de copie de l'ancien : on n'y touche pas
+            fs::copy_file(tmp / r, g_dir / r, fs::copy_options::overwrite_existing, ec);
+        }
+    }
+    fs::remove_all(tmp, ec);
+}
+
 static void settingsView() {
     static long long cacheBytes = -1;
     static double cacheT = 0;
@@ -5533,7 +5650,7 @@ static void settingsView() {
     bool changed = false;
     ImGui::PushFont(g_bold, 34); ImGui::TextUnformatted("Settings"); ImGui::PopFont();
     ImGui::Spacing();
-    auto section = [](const char* s) { ImGui::Spacing(); ImGui::Spacing(); ImGui::PushFont(g_bold, 18); ImGui::TextUnformatted(s); ImGui::PopFont(); ImGui::Separator(); ImGui::Spacing(); };
+    auto section = [](const char* s) { ImGui::Spacing(); ImGui::Spacing(); if (g_goSection == s) { ImGui::SetScrollHereY(0.1f); g_goSection.clear(); } ImGui::PushFont(g_bold, 18); ImGui::TextUnformatted(s); ImGui::PopFont(); ImGui::Separator(); ImGui::Spacing(); };
     float lw = 300 * S;  // assez large pour les libellés longs (sinon ils passent sous les contrôles)
     auto label = [&](const char* s) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(s); ImGui::SameLine(lw); ImGui::SetNextItemWidth(280 * S); };
 
@@ -5997,7 +6114,6 @@ static void settingsView() {
             {"Acoustic", {3, 3, 2, 1, 1, 1, 2, 2, 2, 1}},        {"Loudness", {5, 3, 0, 0, -1, 0, -1, 0, 3, 5}},
         };
         static const char* kBand[10] = {"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
-        if (g_scrollEq) { ImGui::SetScrollHereY(0.1f); g_scrollEq = false; }  // ouvert depuis le menu « ... » du lecteur
         bool eqChanged = false;
         label("Equalizer");
         eqChanged |= ImGui::Checkbox("##eqon", &g_set.eqOn);
@@ -6044,6 +6160,9 @@ static void settingsView() {
     label("Notification on song change");
     changed |= ImGui::Checkbox("##ntf", &g_set.notify);
     ImGui::SameLine(); ImGui::TextDisabled("(only when Glass isn't the window in front)");
+    label("Notification on new releases");
+    changed |= ImGui::Checkbox("##ntr", &g_set.notifyRel);
+    ImGui::SameLine(); ImGui::TextDisabled("(when one of your artists releases something)");
 #ifdef _WIN32
     label("Close = minimize to tray");
     changed |= ImGui::Checkbox("##tray", &g_set.tray);
@@ -6066,6 +6185,11 @@ static void settingsView() {
     if (!g_updMsg.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", g_updMsg.c_str()); }
     label("Glass folder");
     if (ImGui::Button("Open")) plat::openUrl(ustr(g_dir));
+    label("Full backup");
+    if (ImGui::Button("Back up (choose a folder)...")) g_pick = 9;
+    ImGui::SameLine();
+    if (ImGui::Button("Restore a backup...")) g_pick = 10;
+    ImGui::TextDisabled("One file with your settings, playlists, themes, lyrics and listening history. Your accounts and music files aren't in it.");
 
     section("Apple Music");
     label(g_amAuth ? "Connected" : g_set.apple && !g_amReady ? "Starting..." : "Not connected");
@@ -6094,7 +6218,7 @@ static void settingsView() {
 
     section("Shortcuts");
     for (const char* s : {"Space: play / pause", "Ctrl + Left/Right arrows: previous / next", "Ctrl + Up/Down arrows: volume",
-                          "Ctrl + F: search", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
+                          "Ctrl + K: quick search (songs, playlists, themes, settings)", "Ctrl + F: search", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
                           "Alt + Left/Right arrows, mouse side buttons: back / forward"})
         ImGui::TextDisabled("%s", s);
     ImGui::Dummy({0, 20 * S});
@@ -6582,6 +6706,78 @@ static void discoverArtists(const std::vector<LibArtist>& as) {  // g_mx tenu : 
     }).detach();
 }
 
+// Nouvelles sorties (Deezer) : albums et singles des 90 derniers jours de tes artistes. releases.json garde ce qui a déjà été vu.
+struct Release { std::string uri, title, artist, image, date, type; };
+static std::vector<Release> g_releases;
+static void checkReleases() {  // g_mx tenu : au lancement puis toutes les 6 h
+    static double last = -1e9;
+    if (now() - last < 6 * 3600) return;
+    const auto& as = libraryArtists();
+    if (as.empty()) return;
+    last = now();
+    std::vector<std::string> who;
+    auto want = [&](const std::string& a) { if (!a.empty() && std::find(who.begin(), who.end(), a) == who.end()) who.push_back(a); };
+    std::map<std::string, double> ms;  // les plus écoutés depuis 90 jours, puis les plus présents dans la bibliothèque
+    for (auto& p : g_history) if (p.t > nowId() / 1000 - 90 * 86400) ms[firstArtist(p.artist)] += p.ms;
+    std::vector<std::pair<double, std::string>> top;
+    for (auto& [a, v] : ms) top.push_back({v, a});
+    std::sort(top.rbegin(), top.rend());
+    for (int i = 0; i < std::min(20, (int)top.size()); i++) want(top[i].second);
+    for (int i = 0; i < std::min(20, (int)as.size()); i++) want(as[i].name);
+    std::thread([who] {
+        fs::path file = g_dir / "releases.json";
+        json st = json::parse(readFile(file), nullptr, false);
+        if (!st.is_object()) st = json::object();
+        for (const char* k : {"artists", "seen"}) if (!st.contains(k) || !st[k].is_object()) st[k] = json::object();
+        auto day = [](int back) { std::time_t t = std::time(nullptr) - back * 86400LL; char b[16]; std::strftime(b, sizeof b, "%Y-%m-%d", std::localtime(&t)); return std::string(b); };
+        std::string today = day(0), from = day(90), recent = day(14);
+        std::vector<Release> all, fresh;
+        for (auto& a : who) {
+            std::string key = lower(a);
+            bool known = st["artists"].contains(key);  // déjà suivi : sinon ses sorties ne sont pas « nouvelles », on commence juste
+            long long id = (long long)jnum(st["artists"], key.c_str());
+            if (!id) {
+                json f = json::parse(plat::httpGet("https://api.deezer.com/search/artist?limit=5&q=" + urlEnc(a)), nullptr, false);
+                for (auto& x : jget(f, "data")) if (!id && x.is_object() && lower(jstr(x, "name")) == key) id = (long long)jnum(x, "id");
+                std::this_thread::sleep_for(std::chrono::milliseconds(150));  // Deezer : 50 demandes par 5 s au plus
+            }
+            if (!id) continue;
+            json r = json::parse(plat::httpGet("https://api.deezer.com/artist/" + std::to_string(id) + "/albums?limit=500"), nullptr, false);
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            if (!jget(r, "data").is_array()) continue;  // hors ligne ou refusé : on réessaiera
+            st["artists"][key] = id;
+            std::vector<Release> mine;
+            for (auto& x : r["data"]) {
+                if (!x.is_object()) continue;
+                Release e{"deezer:album:" + std::to_string((long long)jnum(x, "id")), jstr(x, "title"), a, jstr(x, "cover_medium"), jstr(x, "release_date"), jstr(x, "record_type")};
+                if (e.date < from || e.date > today || e.type == "compile") continue;
+                if (std::any_of(mine.begin(), mine.end(), [&](const Release& m) { return lower(m.title) == lower(e.title); })) continue;  // versions explicite et censurée
+                mine.push_back(e);
+            }
+            std::sort(mine.begin(), mine.end(), [](const Release& x, const Release& y) { return x.date > y.date; });
+            for (auto& e : mine) {
+                std::string sk = key + "|" + lower(e.title);
+                if (known && e.date >= recent && !st["seen"].contains(sk)) fresh.push_back(e);
+                st["seen"][sk] = e.date;
+            }
+            if (mine.size() > 2) mine.resize(2);  // un artiste très productif ne remplit pas toute l'étagère
+            all.insert(all.end(), mine.begin(), mine.end());
+        }
+        for (auto it = st["seen"].begin(); it != st["seen"].end();) if (!it->is_string() || it->get<std::string>() < from) it = st["seen"].erase(it); else ++it;
+        std::ofstream(file, std::ios::binary) << st.dump();
+        std::stable_sort(all.begin(), all.end(), [](const Release& x, const Release& y) { return x.date > y.date; });
+        std::lock_guard lk(g_mx);
+        if (!all.empty()) g_releases = std::move(all);  // hors ligne : on garde l'étagère d'avant
+        if (!fresh.empty() && g_set.notifyRel) {
+            std::string names;
+            for (auto& e : fresh) if (names.find(e.artist) == std::string::npos) names += (names.empty() ? "" : ", ") + e.artist;
+            if (fresh.size() == 1) plat::notify(fresh[0].title, fresh[0].artist, fresh[0].type == "album" ? "New album" : fresh[0].type == "ep" ? "New EP" : "New single", fresh[0].image, true);
+            else plat::notify(std::to_string(fresh.size()) + " new releases", names, "New releases", fresh[0].image, true);
+        }
+        wake();
+    }).detach();
+}
+
 static void homeView() {
     std::time_t tt = std::time(nullptr);
     std::tm d = *std::localtime(&tt);
@@ -6738,6 +6934,26 @@ static void homeView() {
         int r = shelfCard("fy", fl && !fl->tracks.empty() ? fl->tracks[0].image : artistPic(as[0].name), "", "For you", "New songs like the ones you love", cs, false);
         ImGui::PopID();
         if (r == 1) openForYou(false); else if (r == 2) openForYou(true);
+    }
+    if (!g_releases.empty()) {
+        shelfTitle("New releases");
+        int open = -1, start = -1;
+        for (int i = 0; i < std::min(per, (int)g_releases.size()); i++) {
+            const Release& e = g_releases[i];
+            if (i) ImGui::SameLine(0, g2);
+            ImGui::PushID(6000 + i);
+            std::string kind = e.type == "album" ? "Album" : e.type == "ep" ? "EP" : "Single";
+            int r = shelfCard("nr", e.image, "", e.title, e.artist + u8" \u00B7 " + kind, cs, false);
+            ImGui::SetItemTooltip("%s, %s, released on %s", e.title.c_str(), e.artist.c_str(), e.date.c_str());
+            if (r == 1) open = i;
+            if (r == 2) start = i;
+            ImGui::PopID();
+        }
+        if (int i = std::max(open, start); i >= 0) {
+            std::string view = g_view, uri = g_releases[i].uri;
+            openCard({uri, g_releases[i].title, g_releases[i].image});
+            if (start >= 0) { g_view = view; if (List* l = findList(uri)) { requestTracks(*l); g_pendingPlay = uri; } }
+        }
     }
     if (!as.empty()) {  // mix pour toi : la radio de tes artistes les plus écoutés
         shelfTitle("Mixes for you");
@@ -7244,7 +7460,7 @@ static void playerBar() {
         ImGui::SetNextItemWidth(200 * S);
         if (ImGui::SliderFloat("##spd2", &g_set.speed, 0.5f, 2.0f, "x%.2f")) { plat::audioRate(g_set.speed); saveSettings(); }
         ImGui::Separator();
-        if (ImGui::MenuItem("Equalizer...")) { g_view = "settings"; g_lyricsOpen = false; g_scrollEq = true; }
+        if (ImGui::MenuItem("Equalizer...")) { g_view = "settings"; g_lyricsOpen = false; g_goSection = "Equalizer"; }
         if (ImGui::MenuItem("Mini player", "Ctrl+M")) toggleMini();
         if (g_update.version > GLASS_VERSION) { if (ImGui::MenuItem("Update available...")) g_openUpdate = true; }
         else if (ImGui::MenuItem("Check for updates")) { g_updT = now(); checkUpdate(true); }
@@ -7624,12 +7840,156 @@ static bool beginDialog(const char* name, float w) {
     return open;
 }
 
+// ---------- recherche rapide (Ctrl+K) : titres, listes, artistes, thèmes, réglages et actions, tout au clavier ----------
+static bool g_openQuick = false;
+static void openWrapped();
+struct Hit { int rank; std::string title, sub, kind, image, uri; const char* icon; ImVec4 dot; std::function<void()> go; };
+static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx tenu
+    out.clear();
+    std::vector<std::string> words;
+    std::stringstream ss(q);
+    for (std::string w; ss >> w;) words.push_back(w);
+    std::string lq = lower(q);
+    auto add = [&](int base, const std::string& title, const std::string& sub, const char* kind, const std::string& more, auto&& fill) {
+        for (auto& w : words) if (!hasI(title, w.c_str()) && !hasI(sub, w.c_str()) && !hasI(more, w.c_str())) return;
+        std::string t = lower(title);
+        int m = t == lq ? 0 : t.rfind(lq, 0) == 0 ? 1 : t.find(" " + lq) != std::string::npos ? 2 : t.find(lq) != std::string::npos ? 3 : 4;
+        Hit h{m * 10 + base, title, sub, kind, "", "", nullptr, {0, 0, 0, 0}, nullptr};
+        fill(h);
+        out.push_back(std::move(h));
+    };
+    auto view = [](const char* v) { return [v] { g_view = v; g_lyricsOpen = false; }; };
+    const struct { const char *name, *more, *icon; std::function<void()> go; } acts[] = {
+        {isPlaying() ? "Pause" : "Play", "stop resume", isPlaying() ? I_PAUSE : I_PLAY, [] { togglePlay(); }},
+        {"Next song", "skip", I_NEXT, [] { step(1); }},
+        {"Previous song", "back", I_PREV, [] { step(-1); }},
+        {"Shuffle", "random", I_SHUFFLE, [] { toggleShuffle(); }},
+        {"Like this song", "favorite heart", I_HEART, [] { if (g_has) toggleFav(g_cur); }},
+        {"Home", "", I_HOME, view("home")},
+        {"Lyrics", "words karaoke", I_LYRICS, [] { g_lyricsOpen = true; }},
+        {"Queue", "next", I_QUEUE, view("queue")},
+        {"Stats", "history top", I_STATS, view("stats")},
+        {"Your Wrapped", "year recap", I_STATS, [] { openWrapped(); }},
+        {"Full screen", "big player", I_EXPAND, [] { toggleFull(); }},
+        {"Mini player", "small", I_MINI, [] { toggleMini(); }},
+        {"New playlist", "create add", I_ADD, [] { g_pendingAdd.clear(); g_openNew = true; }},
+        {"Settings", "options preferences", I_GEAR, view("settings")},
+    };
+    for (auto& a : acts) add(1, a.name, "", "Action", a.more, [&](Hit& h) { h.icon = a.icon; h.go = a.go; });
+    for (auto& l : g_lists) if (!l.hidden)
+        add(0, l.name, "", isAlbum(l.uri) ? "Album" : "Playlist", "", [&](Hit& h) { h.image = l.image; h.uri = l.uri; h.go = [u = l.uri] { g_view = u; g_lyricsOpen = false; }; });
+    if (words.empty()) return;  // rien de tapé : les actions et tes listes
+    static const struct { const char *name, *more; } secs[] = {
+        {"Themes", "gallery import export share"}, {"Colors and glass", "accent color tint background wallpaper ascii particles neon blur corners logo font desktop"},
+        {"Display", "text size lyrics animation album density translation"}, {"Playback", "crossfade radio speed source sleep listen together discord spotify free download cache"},
+        {"Equalizer", "bass treble sound"}, {"Window and system", "notification startup tray update version backup restore memory top"},
+        {"Apple Music", "account sign in"}, {"SoundCloud", "account sign in"}, {"Spotify account", "sign in log out"}, {"Shortcuts", "keyboard keys"}};
+    for (auto& s : secs) add(2, s.name, "", "Settings", s.more, [&](Hit& h) { h.icon = I_GEAR; h.go = [n = s.name] { g_view = "settings"; g_lyricsOpen = false; g_goSection = n; }; });
+    for (const Theme& t : kThemes) add(2, t.name, "", "Theme", "theme", [&](Hit& h) { h.dot = {t.acc[0], t.acc[1], t.acc[2], 1}; h.go = [t] { applyTheme(t); saveSettings(); }; });
+    for (auto& m : g_myThemes) add(2, m.name, "", "Theme", "theme", [&](Hit& h) { h.dot = {m.t.acc[0], m.t.acc[1], m.t.acc[2], 1}; h.go = [m] { applyTheme(m.t); g_set.wall = m.wall; saveSettings(); }; });
+    for (auto& a : libraryArtists()) add(0, a.name, "", "Artist", "", [&](Hit& h) { h.icon = I_NOTE; h.go = [n = a.name] { openLibArtist(n); }; });
+    std::set<std::string> seen;
+    for (auto& l : g_lists) if (!l.hidden) for (auto& t : l.tracks) if (!seen.count(t.uri))
+        add(1, t.title, t.artist, "Song", "", [&](Hit& h) {
+            seen.insert(t.uri);
+            h.image = t.image; h.uri = t.uri;
+            h.go = [list = l.uri, uri = t.uri] {
+                if (List* x = findList(list)) for (int i = 0; i < (int)x->tracks.size(); i++) if (x->tracks[i].uri == uri) { play(list, i); return; }
+            };
+        });
+    std::stable_sort(out.begin(), out.end(), [](const Hit& a, const Hit& b) { return a.rank < b.rank; });
+    if (out.size() > 40) out.resize(40);
+    Hit all{99, "Search \"" + q + "\" everywhere", "", "Search", "", "", I_SEARCH, {0, 0, 0, 0}, nullptr};
+    all.go = [q] { snprintf(g_searchBuf, sizeof g_searchBuf, "%s", q.c_str()); g_view = "search"; g_lyricsOpen = false; updateSearch(); };
+    out.push_back(std::move(all));
+}
+
+static void quickSearch() {
+    static char q[128];
+    static std::vector<Hit> hits;
+    static int sel = 0;
+    if (g_openQuick) { g_openQuick = false; q[0] = 0; sel = 0; quickHits("", hits); ImGui::OpenPopup("##quick"); }
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowSize({std::min(600 * S, vp->Size.x - 40 * S), 0});
+    ImGui::SetNextWindowPos({vp->GetCenter().x, vp->Pos.y + vp->Size.y * 0.16f}, ImGuiCond_Always, {0.5f, 0});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18 * S);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * S, 14 * S});
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4{1, 1, 1, 0.1f});
+    bool open = ImGui::BeginPopupModal("##quick", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+    if (!open) return;
+    glassSheen(18 * S);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+    ImGui::PushFont(nullptr, 19);
+    ImGui::SetNextItemWidth(-1);
+    bool moved = false;
+    if (ImGui::InputTextWithHint("##qq", "Play a song, open a playlist, change theme, find a setting...", q, sizeof q)) { sel = 0; moved = true; quickHits(q, hits); }
+    ImGui::PopFont();
+    int n = (int)hits.size(), dir = ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? -1 : 0;
+    if (dir && n) { sel = (sel + dir + n) % n; moved = true; }
+    std::function<void()> go;
+    if (n && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) go = hits[sel].go;
+    float rh = 46 * S, isz = 34 * S;
+    ImGui::Dummy({0, 2 * S});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+    ImGui::BeginChild("##qr", {0, std::min({(float)n, 8.f, std::max(2.f, vp->Size.y * 0.6f / rh)}) * rh}, 0, ImGuiWindowFlags_NoBackground);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    bool mouse = ImGui::GetIO().MouseDelta.x != 0 || ImGui::GetIO().MouseDelta.y != 0;  // une souris immobile ne vole pas la sélection
+    for (int i = 0; i < n; i++) {
+        const Hit& h = hits[i];
+        ImGui::PushID(i);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        float w = ImGui::GetContentRegionAvail().x;
+        if (ImGui::InvisibleButton("##h", {w, rh})) go = h.go;
+        if (ImGui::IsItemHovered() && mouse) sel = i;
+        if (i == sel && moved) ImGui::SetScrollHereY(0.5f);
+        if (ImGui::IsItemVisible()) {
+            if (i == sel) dl->AddRectFilled(p, p + ImVec2{w, rh}, ImGui::GetColorU32(ImVec4{acc().x, acc().y, acc().z, 0.28f}), 10 * S);
+            ImVec2 ip = p + ImVec2{8 * S, (rh - isz) / 2}, c = ip + ImVec2{isz / 2, isz / 2};
+            if (h.dot.w > 0) dl->AddCircleFilled(c, 9 * S, ImGui::GetColorU32(h.dot));
+            else if (h.icon) iconAt(dl, c, h.icon, 17 * S, col(1, 1, 1, 0.8f));
+            else coverAt(dl, h.image, h.uri, ip, isz, 6 * S);
+            float kw = ImGui::CalcTextSize(h.kind.c_str()).x, tx = isz + 20 * S, tw = w - tx - kw - 26 * S, th = ImGui::GetFontSize();
+            if (h.sub.empty()) textAt(dl, p + ImVec2{tx, (rh - th) / 2}, tw, col(1, 1, 1), h.title);
+            else { textAt(dl, p + ImVec2{tx, rh / 2 - th}, tw, col(1, 1, 1), h.title); textAt(dl, p + ImVec2{tx, rh / 2 + 1 * S}, tw, col(1, 1, 1, 0.55f), h.sub); }
+            dl->AddText(p + ImVec2{w - kw - 12 * S, (rh - th) / 2}, col(1, 1, 1, 0.45f), h.kind.c_str());
+        }
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+    bool outside = ImGui::IsMouseClicked(0) && !ImGui::IsWindowAppearing() && !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    if (go || outside || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+    if (!go) return;
+    std::string view = g_view;
+    bool lyr = g_lyricsOpen, full = g_full;
+    go();
+    if (full && g_full && (g_view != view || g_lyricsOpen != lyr)) toggleFull();  // la page demandée est derrière le plein écran
+}
+
 static void dialogs() {
     static char name[128];
+    quickSearch();
     if (g_openPerso) { ImGui::OpenPopup("Customize"); g_openPerso = false; if (List* l = findList(g_editUri)) snprintf(name, sizeof name, "%s", l->name.c_str()); }
     if (g_openNew) { ImGui::OpenPopup("New playlist"); g_openNew = false; snprintf(name, sizeof name, "My playlist"); }
     if (g_openUpdate) { ImGui::OpenPopup("Update"); g_openUpdate = false; }
     if (g_openCover) { ImGui::OpenPopup("Song cover"); g_openCover = false; }
+    if (g_openRestore) { ImGui::OpenPopup("Restore this backup?"); g_openRestore = false; }
+    if (beginDialog("Restore this backup?", 460)) {
+        ImGui::TextWrapped("Backup of %s. Your current settings, playlists and history are replaced by the ones in this file, then Glass restarts.", jstr(g_restore, "date").c_str());
+        ImGui::Dummy({0, 4 * S});
+        ImGui::TextDisabled("Your current files are kept in a \"before-restore\" folder.");
+        ImGui::Dummy({0, 6 * S});
+        if (int r = dialogButtons("Restore and restart", "Cancel")) {
+            if (r == 1) { if (stageRestore(g_restore)) plat::restart(); else g_status = "Couldn't write the files of this backup"; }
+            g_restore = {};
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     if (beginDialog("Song cover", 520)) {
         Track& t = g_coverTrack;
         float cs = 132 * S;
@@ -8168,6 +8528,7 @@ static void drawUI() {
         float dv = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_UpArrow) ? 0.05f : ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_DownArrow) ? -0.05f : 0;
         if (dv) { g_set.vol = std::clamp(g_set.vol + dv, 0.f, 1.f); setVolume(); saveSettings(); }
     }
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_K) && !g_wrapped && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)) { if (g_mini) toggleMini(); g_openQuick = true; }
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_F)) { if (g_mini) toggleMini(); g_focusSearch = true; }
     // boutons latéraux de la souris et Alt+flèches, comme un navigateur
     if (ImGui::IsMouseClicked(3) || ImGui::IsKeyChordPressed(ImGuiMod_Alt | ImGuiKey_LeftArrow)) histGo(-1);
@@ -8199,6 +8560,7 @@ void app::init() {
     std::error_code ec;
     fs::create_directories(g_dir / "cache", ec);
     g_wall = plat::wallpaper();
+    finishRestore();
     loadSettings();    loadMyThemes();
     g_scToken = readFile(scTokenFile());
     while (!g_scToken.empty() && isspace((unsigned char)g_scToken.back())) g_scToken.pop_back();
@@ -8303,10 +8665,11 @@ bool app::tick() {
         if (g_fontDirty) { g_fontDirty = false; applyFont(); }  // avant NewFrame : ImGui peut changer de police ici
         updateDiscord();
         if (now() - g_updT > 6 * 3600) { g_updT = now(); checkUpdate(); }
+        checkReleases();
         pick = g_pick; g_pick = 0;
     }
     if (!pick) return false;
-    auto paths = plat::pick(pick == 7 ? 2 : pick);  // boîte modale : hors du verrou ; 7 = dossier où exporter un thème
+    auto paths = plat::pick(pick == 7 || pick == 9 ? 2 : pick);  // boîte modale : hors du verrou ; 7 = dossier où exporter un thème
     if (pick == 4) {  // logo
         std::lock_guard lk(g_mx);
         if (!paths.empty()) { g_set.logo = ustr(paths[0]); saveSettings(); applyLogo(); }
@@ -8315,6 +8678,16 @@ bool app::tick() {
         if (!paths.empty()) {
             auto it = std::find_if(g_myThemes.begin(), g_myThemes.end(), [](const MyTheme& x) { return x.name == g_pickUri; });
             g_status = pick == 6 ? importTheme(paths[0]) : it != g_myThemes.end() ? exportTheme(*it, paths[0]) : "Theme not found";
+        }
+    } else if (pick == 9) {  // sauvegarde complète
+        std::lock_guard lk(g_mx);
+        if (!paths.empty()) g_status = backupTo(paths[0]);
+    } else if (pick == 10) {  // restaurer : demande d'abord confirmation
+        std::lock_guard lk(g_mx);
+        if (!paths.empty()) {
+            g_restore = json::parse(readFile(paths[0]), nullptr, false);
+            if (g_restore.is_object() && g_restore.contains("glassBackup") && jget(g_restore, "files").is_object()) g_openRestore = true;
+            else { g_restore = {}; g_status = "This file isn't a Glass backup"; }
         }
     } else if (pick == 8) {  // pochette d'un titre : image du PC
         std::lock_guard lk(g_mx);

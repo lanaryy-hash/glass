@@ -677,10 +677,10 @@ std::vector<fs::path> plat::pick(int kind) {
     std::vector<fs::path> paths;
     IFileOpenDialog* d;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&d)))) return paths;
-    COMDLG_FILTERSPEC audio{L"Audio", L"*.mp3;*.m4a;*.aac;*.flac;*.wav;*.wma;*.ogg;*.opus"}, image{L"Images", L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"}, theme{L"Glass theme", L"*.glasstheme;*.json"};
+    COMDLG_FILTERSPEC audio{L"Audio", L"*.mp3;*.m4a;*.aac;*.flac;*.wav;*.wma;*.ogg;*.opus"}, image{L"Images", L"*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp"}, theme{L"Glass theme", L"*.glasstheme;*.json"}, backup{L"Glass backup", L"*.glassbackup"};
     DWORD o; d->GetOptions(&o);
     d->SetOptions(o | (kind == 1 ? FOS_ALLOWMULTISELECT : 0) | (kind == 2 ? FOS_PICKFOLDERS : 0));
-    if (kind != 2) d->SetFileTypes(1, kind == 1 ? &audio : kind == 6 ? &theme : &image);
+    if (kind != 2) d->SetFileTypes(1, kind == 1 ? &audio : kind == 6 ? &theme : kind == 10 ? &backup : &image);
     IShellItemArray* arr;
     if (SUCCEEDED(d->Show(g_hwnd)) && SUCCEEDED(d->GetResults(&arr))) {
         DWORD n = 0; arr->GetCount(&n);
@@ -903,8 +903,8 @@ static void startMenuShortcut() {
 // Le toast affiché : gardé pour recevoir les clics sur ses boutons tant que Glass tourne.
 static winrt::Windows::UI::Notifications::ToastNotification g_toast{nullptr};
 static std::mutex g_toastMx;
-void plat::notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image) {
-    if (GetForegroundWindow() == g_hwnd) return;  // tu regardes déjà Glass
+void plat::notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image, bool release) {
+    if (!release && GetForegroundWindow() == g_hwnd) return;  // tu regardes déjà Glass
     std::thread([=] {
         try {
             using namespace winrt::Windows::UI::Notifications;
@@ -937,6 +937,7 @@ void plat::notify(const std::string& title, const std::string& artist, const std
                         L"<text hint-maxLines=\"1\"/><text hint-maxLines=\"1\"/><text placement=\"attribution\"/></binding></visual>"
                         L"<actions><action content=\"⏮  Previous\" arguments=\"prev\"/><action content=\"⏯  Pause\" arguments=\"pause\"/>"
                         L"<action content=\"Next  ⏭\" arguments=\"next\"/></actions><audio silent=\"true\"/></toast>");
+            if (release) { auto a = doc.GetElementsByTagName(L"actions").Item(0); a.ParentNode().RemoveChild(a); }  // pas un titre en cours : sans boutons
             auto texts = doc.GetElementsByTagName(L"text");
             texts.Item(0).AppendChild(doc.CreateTextNode(winrt::to_hstring(title)));
             texts.Item(1).AppendChild(doc.CreateTextNode(winrt::to_hstring(artist)));
@@ -948,7 +949,7 @@ void plat::notify(const std::string& title, const std::string& artist, const std
                 doc.GetElementsByTagName(L"binding").Item(0).AppendChild(img);
             }
             ToastNotification toast(doc);
-            toast.Tag(L"track"); toast.Group(L"glass");
+            toast.Tag(release ? L"release" : L"track"); toast.Group(L"glass");
             toast.Activated([](auto const&, winrt::Windows::Foundation::IInspectable const& args) {  // un bouton, ou la notification elle-même
                 std::wstring a = args.as<ToastActivatedEventArgs>().Arguments().c_str();
                 if (a == L"prev") PostMessageW(g_hwnd, WM_HOTKEY, 3, 0);
@@ -1004,6 +1005,13 @@ void plat::setAppIcon(const uint8_t* px, int w, int h) {
     if (old) DestroyIcon(old);
 }
 
+void plat::restart() {
+    std::wstring cmd = L"\"" + (g_bin / "Glass.exe").wstring() + L"\" --after-update";
+    STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_bin.c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    PostMessageW(g_hwnd, WM_APP + 2, 0, 0);  // on quitte pour de bon (même si « fermer = réduire »)
+}
+
 // Mise à jour : les nouveaux fichiers remplacent les anciens (un programme lancé peut être renommé, pas écrasé), puis Glass se relance.
 std::string plat::installUpdate(const fs::path& zip) {
     fs::path tmp = g_bin / "update";
@@ -1022,10 +1030,7 @@ std::string plat::installUpdate(const fs::path& zip) {
     }
     fs::remove_all(tmp, ec);
     fs::remove(zip, ec);
-    std::wstring cmd = L"\"" + (g_bin / "Glass.exe").wstring() + L"\" --after-update";
-    STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_bin.c_str(), &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
-    PostMessageW(g_hwnd, WM_APP + 2, 0, 0);  // on quitte pour de bon (même si « fermer = réduire »)
+    restart();
     return "";
 }
 
