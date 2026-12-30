@@ -284,9 +284,20 @@ fn can_edit(t: &OAuthToken) -> bool {
 }
 
 #[derive(Clone)]
-struct Web { auth: Arc<tokio::sync::Mutex<Option<Auth>>>, http: reqwest::Client, dir: PathBuf, signing: Arc<AtomicU32> }  // signing : numéro de la page de connexion ouverte, 0 = aucune
+struct Web { auth: Arc<tokio::sync::Mutex<Option<Auth>>>, http: reqwest::Client, dir: PathBuf, api: String, turn: Arc<tokio::sync::Mutex<Instant>>, hold: Arc<std::sync::Mutex<Instant>>, signing: Arc<AtomicU32> }  // signing : numéro de la page de connexion ouverte, 0 = aucune
+
+const GAP: Duration = Duration::from_millis(350);  // entre deux recherches en série (radios, copie de playlist) : Spotify compte les demandes sur 30 s
 
 impl Web {
+    // Attend son tour : après la pause demandée par Spotify (hold) et, pour une recherche en série, GAP après la précédente.
+    async fn wait_turn(&self, slow: bool) {
+        let mut turn = if slow { Some(self.turn.lock().await) } else { None };
+        let mut at = *self.hold.lock().unwrap();
+        if let Some(t) = &turn { at = at.max(**t); }
+        tokio::time::sleep(at.saturating_duration_since(Instant::now())).await;
+        if let Some(t) = turn.as_mut() { **t = Instant::now() + GAP; }
+    }
+
     fn save(&self, a: &Auth) {
         let _ = std::fs::write(self.dir.join("webapi.json"), json!({"client_id": a.client_id, "refresh_token": a.refresh}).to_string());
     }
@@ -344,15 +355,99 @@ impl Web {
         Ok(tok)
     }
 
-    async fn call(&self, method: &str, path: &str, body: &Value) -> Result<(u16, Value), String> {
-        let tok = self.token().await?;
+    // 429 (« trop de demandes ») : on attend le temps indiqué par Spotify puis on réessaie, 2 fois au plus.
+    // Sauf pour la lecture : la réponse part tout de suite, Glass passe à YouTube.
+    async fn call(&self, method: &str, path: &str, body: &Value, slow: bool) -> Result<(u16, Value), String> {
+        let player = path.starts_with("/v1/me/player/");
         let m = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
-        let mut req = self.http.request(m, format!("https://api.spotify.com{path}")).bearer_auth(tok);
-        req = if body.is_null() { req.header("Content-Length", "0") } else { req.header("Content-Type", "application/json").body(body.to_string()) };
-        let r = req.send().await.map_err(|e| e.to_string())?;
-        let st = r.status().as_u16();
-        let text = r.text().await.unwrap_or_default();
-        Ok((st, serde_json::from_str(&text).unwrap_or(Value::Null)))
+        let mut tries = 0;
+        loop {
+            if !player {
+                let left = self.hold.lock().unwrap().saturating_duration_since(Instant::now()).as_secs();
+                if left > 60 { return Ok((429, json!({"error": {"message": format!("too many requests, try again in {} min", left / 60 + 1)}}))); }
+                self.wait_turn(slow).await;
+            }
+            let tok = self.token().await?;
+            let mut req = self.http.request(m.clone(), format!("{}{path}", self.api)).bearer_auth(tok);
+            req = if body.is_null() { req.header("Content-Length", "0") } else { req.header("Content-Type", "application/json").body(body.to_string()) };
+            let r = req.send().await.map_err(|e| e.to_string())?;
+            let st = r.status().as_u16();
+            if st == 429 && !player {
+                let secs = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(5);
+                *self.hold.lock().unwrap() = Instant::now() + Duration::from_secs(secs);
+                tries += 1;
+                if tries < 3 { continue; }
+            }
+            let text = r.text().await.unwrap_or_default();
+            return Ok((st, serde_json::from_str(&text).unwrap_or(Value::Null)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    // Faux Spotify : note l'heure de chaque demande ; « limité » répond 429 (Retry-After: 1) la première fois.
+    async fn fake(limited: bool) -> (Web, Arc<std::sync::Mutex<Vec<Instant>>>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", l.local_addr().unwrap());
+        let (seen, first) = (Arc::new(std::sync::Mutex::new(vec![])), Arc::new(AtomicBool::new(limited)));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                log.lock().unwrap().push(Instant::now());
+                let mut b = [0u8; 4096];
+                let _ = s.read(&mut b).await;
+                let r = if first.swap(false, Relaxed) { "HTTP/1.1 429 X\r\nRetry-After: 1\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}" }
+                        else { "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}" };
+                let _ = s.write_all(r.as_bytes()).await;
+            }
+        });
+        let auth = Auth { client_id: String::new(), refresh: String::new(), access: "x".into(), expires: Instant::now() + Duration::from_secs(3600), edit: false };
+        let now = Instant::now();
+        (Web { auth: Arc::new(tokio::sync::Mutex::new(Some(auth))), http: reqwest::Client::new(), dir: PathBuf::new(), api,
+               turn: Arc::new(tokio::sync::Mutex::new(now)), hold: Arc::new(std::sync::Mutex::new(now)), signing: Default::default() }, seen)
+    }
+
+    #[tokio::test]
+    async fn series_are_spaced_and_never_delay_the_player() {
+        let (w, seen) = fake(false).await;
+        let t0 = Instant::now();
+        let slow: Vec<_> = (0..4).map(|_| { let w = w.clone(); tokio::spawn(async move { w.call("GET", "/v1/search", &Value::Null, true).await }) }).collect();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(w.call("PUT", "/v1/me/player/play", &json!({}), false).await.unwrap().0, 200);
+        assert!(t0.elapsed() < Duration::from_millis(330), "la lecture n'attend pas la série");
+        for s in slow { assert_eq!(s.await.unwrap().unwrap().0, 200); }
+        assert!(t0.elapsed() >= GAP * 3);
+        assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn waits_as_long_as_spotify_asks_then_tries_again() {
+        let (w, seen) = fake(true).await;
+        assert_eq!(w.call("GET", "/v1/search", &Value::Null, false).await.unwrap().0, 200);
+        let v = seen.lock().unwrap().clone();
+        assert_eq!(v.len(), 2);
+        assert!(v[1] - v[0] >= Duration::from_millis(950));
+    }
+
+    #[tokio::test]
+    async fn player_gets_the_refusal_at_once() {
+        let (w, seen) = fake(true).await;
+        let t0 = Instant::now();
+        assert_eq!(w.call("PUT", "/v1/me/player/play", &json!({}), false).await.unwrap().0, 429);
+        assert!(t0.elapsed() < Duration::from_millis(500));
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn long_limit_answers_without_asking() {
+        let (w, seen) = fake(false).await;
+        *w.hold.lock().unwrap() = Instant::now() + Duration::from_secs(600);
+        assert_eq!(w.call("GET", "/v1/search", &Value::Null, true).await.unwrap().0, 429);
+        assert!(seen.lock().unwrap().is_empty());
     }
 }
 
@@ -397,7 +492,8 @@ async fn main() {
     tokio::spawn(load_library(session.clone()));
 
     let http = reqwest::Client::new();
-    let web = Web { auth: Default::default(), http: http.clone(), dir: dir.clone(), signing: Default::default() };
+    let web = Web { auth: Default::default(), http: http.clone(), dir: dir.clone(), api: "https://api.spotify.com".into(),
+                    turn: Arc::new(tokio::sync::Mutex::new(Instant::now())), hold: Arc::new(std::sync::Mutex::new(Instant::now())), signing: Default::default() };
     {
         let web = web.clone();
         tokio::spawn(async move {
@@ -436,7 +532,7 @@ async fn main() {
             "search" => {  // catalogue Spotify (Web API, app développeur)
                 let (web, q) = (web.clone(), s("q"));
                 tokio::spawn(async move {
-                    let items: Vec<Value> = match web.call("GET", &format!("/v1/search?type=track&limit=10&q={}", urlencode(&q)), &Value::Null).await {
+                    let items: Vec<Value> = match web.call("GET", &format!("/v1/search?type=track&limit=10&q={}", urlencode(&q)), &Value::Null, false).await {
                         Ok((200, d)) => d["tracks"]["items"].as_array().cloned().unwrap_or_default().iter().map(web_track).collect(),
                         _ => vec![],
                     };
@@ -455,7 +551,7 @@ async fn main() {
             "api" => {  // lancer un titre, aléatoire, répétition...
                 let (web, method, path, body, id) = (web.clone(), s("method"), s("path"), v["body"].clone(), v["id"].clone());
                 tokio::spawn(async move {
-                    let (st, msg, data) = match web.call(&method, &path, &body).await {
+                    let (st, msg, data) = match web.call(&method, &path, &body, false).await {
                         Ok((st, d)) => (st, d["error"]["message"].as_str().unwrap_or("").to_string(), d),
                         Err(e) => (0, e, Value::Null),
                     };
@@ -463,9 +559,9 @@ async fn main() {
                 });
             }
             "get" => {  // lecture dans la Web API (artistes, albums...) : la réponse complète revient à Glass
-                let (web, path, id) = (web.clone(), s("path"), v["id"].clone());
+                let (web, path, id, slow) = (web.clone(), s("path"), v["id"].clone(), v["slow"] == true);  // slow : recherches en série, espacées
                 tokio::spawn(async move {
-                    match web.call("GET", &path, &Value::Null).await {
+                    match web.call("GET", &path, &Value::Null, slow).await {
                         Ok((st, d)) => emit(json!({"ev": "get", "id": id, "status": st, "data": d})),
                         Err(e) => emit(json!({"ev": "get", "id": id, "status": 0, "msg": e})),
                     }

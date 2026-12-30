@@ -1260,8 +1260,16 @@ void plat::setDesktopBg(bool on, bool clear) {
     ID3D11Texture2D* bb = nullptr;
     if (g_desk.swap && SUCCEEDED(g_desk.swap->GetBuffer(0, IID_PPV_ARGS(&bb)))) { g_dev->CreateRenderTargetView(bb, nullptr, &g_desk.rtv); bb->Release(); }
 }
-// Écran couvert par un jeu (ou une vidéo) en plein écran, nullptr sinon. Vérifié 4 fois par seconde au plus.
+static bool notGame(DWORD pid) {  // Discord (PTB, Canary) et les navigateurs : en grand, leur fenêtre peut couvrir tout l'écran comme un jeu
+    wchar_t path[MAX_PATH * 2] = L"";
+    DWORD n = MAX_PATH * 2;
+    if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) { QueryFullProcessImageNameW(h, 0, path, &n); CloseHandle(h); }
+    const wchar_t* exe = PathFindFileNameW(path);
+    for (const wchar_t* k : {L"chrome.exe", L"msedge.exe", L"firefox.exe", L"brave.exe", L"opera.exe", L"vivaldi.exe", L"arc.exe", L"zen.exe", L"librewolf.exe", L"waterfox.exe", L"chromium.exe", L"thorium.exe", L"browser.exe"}) if (!_wcsicmp(exe, k)) return true;
+    return !_wcsnicmp(exe, L"Discord", 7);
+}
 static double g_gameAt = -1;  // dernière vérification ; -1 : tout de suite
+// Écran couvert par un jeu en plein écran, nullptr sinon. Vérifié 4 fois par seconde au plus.
 static HMONITOR gameScreen() {
     static HMONITOR found = nullptr;
     if (nowS() - g_gameAt < 0.25) return found;
@@ -1277,7 +1285,7 @@ static HMONITOR gameScreen() {
     RECT r;
     HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof mi};
-    if (GetWindowRect(h, &r) && GetMonitorInfoW(m, &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom) found = m;
+    if (GetWindowRect(h, &r) && GetMonitorInfoW(m, &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom && !notGame(pid)) found = m;
     return found;
 }
 

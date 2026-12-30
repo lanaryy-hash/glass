@@ -454,7 +454,7 @@ static void copyToSpotify(const List& l) {  // g_mx tenu
         const Track& t = l.tracks[i];
         if (isSpotifyTrack(t)) { g_copy.uris[i] = t.uri; continue; }
         g_copy.pending++;  // pas un titre Spotify : on le cherche (même artiste exigé, comme pour les radios)
-        send({{"cmd", "get"}, {"id", "copy:" + std::to_string(i) + "\n" + firstArtist(t.artist)},
+        send({{"cmd", "get"}, {"slow", true}, {"id", "copy:" + std::to_string(i) + "\n" + firstArtist(t.artist)},
               {"path", "/v1/search?type=track&limit=1&q=" + urlEnc("track:" + t.title + " artist:" + firstArtist(t.artist))}});
     }
     g_status = "Copy to Spotify: finding " + std::to_string(g_copy.pending) + " songs...";
@@ -912,7 +912,7 @@ static void spMatch(const std::string& listUri) {
             if (t.uri.rfind("deezer:", 0) != 0) continue;
             std::string key = t.uri + "\n" + listUri;
             if (apple) amPost({{"cmd", "match"}, {"key", key}, {"term", t.title + " " + t.artist}});
-            else send({{"cmd", "get"}, {"id", "match:" + key},
+            else send({{"cmd", "get"}, {"slow", true}, {"id", "match:" + key},
                        {"path", "/v1/search?type=track&limit=1&q=" + urlEnc("track:" + t.title + " artist:" + t.artist)}});
         }
 }
@@ -1240,7 +1240,7 @@ static void onEngine(const std::string& line) try {
     } else if (ev == "api") {
         int st = (int)jnum(j, "status");
         if (st < 200 || st >= 300) {
-            g_status = "Spotify: " + (jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg"));
+            g_status = st == 429 ? "Spotify asked Glass to slow down: YouTube plays this one" : "Spotify: " + (jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg"));
             if (jstr(j, "id") == "play:" + std::to_string(g_gen.load()) && g_sp) {  // le lecteur officiel refuse ce titre (pas une réponse en retard d'un ancien)
                 wvPost({{"cmd", "stop"}});  // il ne doit pas démarrer plus tard par-dessus YouTube (limite de requêtes)
                 g_sp = false; g_loading = false;
@@ -1932,7 +1932,11 @@ static double durMs() {
 }
 static bool isPlaying() { return g_has && !g_loading && (g_sp ? !g_spPaused : !plat::audioPaused()); }
 
+static double g_playAt = 0;      // > 0 : quand demander le titre en cours à Spotify (« suivant » appuyé plusieurs fois de suite)
+static double g_playSent = -10;  // dernière demande
+static const double kPlayGap = 0.7;
 static void stopSp() {
+    g_playAt = 0;
     if (!g_sp) return;
     webCmd({{"cmd", "stop"}});
     g_sp = false;
@@ -1943,38 +1947,106 @@ static void pausePlayback() {
     else plat::audioPause();
 }
 
-// ---------- smart shuffle : toutes les 3 chansons de la liste, une suggestion (radios Deezer de ses artistes) ; la playlist, elle, ne change pas ----------
+// ---------- smart shuffle : toutes les 3 chansons de la liste, une du même style qui n'y est pas ; la playlist, elle, ne change pas ----------
 static const int kSmartEvery = 3;
 static int g_sinceSmart = 0;                // chansons de la liste jouées depuis la dernière suggestion
 static std::string g_smartFor;              // la liste pour laquelle les suggestions ont été cherchées
 static bool g_smartBusy = false;
-static double g_smartT = -100;
-static std::set<std::string> g_smartSeen;   // déjà proposées pour cette liste
+static double g_smartT = -100;              // dernière recherche sans résultat
+static int g_smartGen = 0;                  // change avec l'ordre des chansons : les recherches en cours ne servent plus
+static std::set<std::string> g_smartSeen, g_smartArts;  // chansons et artistes déjà proposés pour cette liste
 static std::string songKey(const Track& t) { return lower(baseTitle(t.title) + "\n" + firstArtist(t.artist)); }
 static List* smartList() { return g_smart && g_smartFor == g_plUri ? &g_smartList : nullptr; }
-static void smartFill() {  // g_mx tenu ; en cherche d'autres quand il en reste peu
+
+static json deezerApi(const std::string& path) {  // g_mx NON tenu ; 8 demandes par seconde au plus : Deezer refuse tout au-delà de 50 en 5 s
+    static std::mutex m;
+    static double next = 0;
+    {
+        std::lock_guard lk(m);
+        if (double w = next - now(); w > 0) std::this_thread::sleep_for(std::chrono::duration<double>(w));
+        next = now() + 0.12;
+    }
+    json d = jget(json::parse(plat::httpGet("https://api.deezer.com/" + path), nullptr, false), "data");
+    return d.is_array() ? d : json::array();
+}
+// Une chanson du même style que celles d'avant (seeds) : parmi les plus connues d'un artiste que Deezer rapproche des leurs,
+// surtout s'il est proche de plusieurs ou déjà dans la liste (arts). used : artistes déjà proposés. g_mx NON tenu.
+static Track similarTo(const std::vector<Track>& seeds, std::set<std::string>& have, const std::set<std::string>& arts, std::set<std::string>& used, std::mt19937& rng) {
+    struct Cand { long long id; std::string name; float score; };
+    std::vector<Cand> c;
+    auto add = [&](const json& a, float score) {
+        if (!jget(a, "id").is_number()) return;
+        long long id = a["id"].get<long long>();
+        auto it = std::find_if(c.begin(), c.end(), [&](const Cand& x) { return x.id == id; });
+        if (it == c.end()) c.push_back({id, lower(jstr(a, "name")), score}); else it->score += score;
+    };
+    // par la chanson d'abord : le nom seul tombe souvent sur un homonyme, il ne sert que si aucune n'est connue de Deezer
+    for (bool byName : {false, true}) for (auto& s : seeds) {
+        if (byName && !c.empty() && &s == &seeds[0]) break;
+        std::string name = firstArtist(s.artist), title = baseTitle(s.title);
+        for (std::string* x : {&name, &title}) x->erase(std::remove(x->begin(), x->end(), '"'), x->end());
+        if (name.empty()) continue;
+        json a, d = deezerApi(byName ? "search/artist?limit=1&q=" + urlEnc(name) : "search?limit=1&q=" + urlEnc("artist:\"" + name + "\" track:\"" + title + "\""));
+        bool sure = !byName && !d.empty();
+        if (!byName && !sure) d = deezerApi("search?limit=1&q=" + urlEnc(name + " " + title));  // la recherche précise rate des titres : LiSA - Gurenge
+        if (!d.empty()) a = byName ? d[0] : jget(d[0], "artist");
+        if (!sure && lower(jstr(a, "name")) != lower(name)) continue;
+        if (!jget(a, "id").is_number()) continue;
+        add(a, 0.3f);  // une autre chanson du même artiste : possible, mais rarement
+        json rel = deezerApi("artist/" + std::to_string(a["id"].get<long long>()) + "/related?limit=20");
+        for (size_t i = 0; i < rel.size(); i++) add(rel[i], 1 - i * 0.04f);  // du plus proche au moins proche
+    }
+    for (auto& x : c) {
+        if (arts.count(x.name)) x.score += 0.4f;
+        if (used.count(x.name)) x.score *= 0.2f;
+        x.score *= std::uniform_real_distribution<float>(0.85f, 1.15f)(rng);
+    }
+    std::sort(c.begin(), c.end(), [](const Cand& x, const Cand& y) { return x.score > y.score; });
+    for (size_t i = 0; i < c.size() && i < 4; i++) {
+        std::vector<Track> top;
+        for (auto& x : deezerApi("artist/" + std::to_string(c[i].id) + "/top?limit=10")) if (Track t; top.size() < 5 && deezerTrack(x, t) && !have.count(songKey(t))) top.push_back(t);
+        if (top.empty()) continue;
+        Track t = top[rng() % top.size()];
+        have.insert(songKey(t)); used.insert(c[i].name);
+        return t;
+    }
+    return {};
+}
+
+static void smartReset() { g_smartList.tracks.clear(); g_smartGen++; }  // l'ordre a changé : les suggestions suivaient d'autres chansons
+static void smartFill() {  // g_mx tenu ; garde 3 suggestions d'avance
     if (!g_smart) return;
     for (const char* p : {"radio:", "glass:radio", "mix:", "foryou:"}) if (g_plUri.rfind(p, 0) == 0) return;  // déjà des suggestions
-    List *s = &g_smartList, *l = findList(g_plUri);
-    if (g_smartFor != g_plUri) { g_smartFor = g_plUri; g_smartSeen.clear(); s->tracks.clear(); g_smartT = -100; g_sinceSmart = 0; }
-    if (!l || l->tracks.empty() || g_smartBusy || s->tracks.size() >= 5 || now() - g_smartT < 30) return;
-    g_smartBusy = true; g_smartT = now();
-    std::mt19937 rng{std::random_device{}()};
-    std::vector<std::string> arts;  // 4 artistes de la liste, au hasard : ceux qui y sont beaucoup sortent plus souvent
-    for (int i = 0; i < 40 && arts.size() < 4; i++) {
-        std::string a = firstArtist(l->tracks[rng() % l->tracks.size()].artist);
-        if (!a.empty() && std::find(arts.begin(), arts.end(), a) == arts.end()) arts.push_back(a);
+    if (g_smartFor != g_plUri) { g_smartFor = g_plUri; g_smartSeen.clear(); g_smartArts.clear(); g_smartT = -100; smartReset(); }
+    List* l = findList(g_plUri);
+    const int n = (int)g_order.size();
+    if (!l || l->tracks.empty() || !n || g_smartBusy || g_smartList.tracks.size() >= 3 || now() - g_smartT < 30) return;
+    g_smartBusy = true;
+    std::vector<std::vector<Track>> seeds;  // pour chaque suggestion qui manque : les 3 chansons qui passeront juste avant
+    for (int k = (int)g_smartList.tracks.size(); k < 3; k++) {
+        int end = g_pos + std::max(0, kSmartEvery - g_sinceSmart) + kSmartEvery * k;
+        seeds.emplace_back();
+        for (int i = std::max(0, end - kSmartEvery + 1); i <= end; i++) if (int x = g_order[i % n]; x < (int)l->tracks.size()) seeds.back().push_back(l->tracks[x]);
     }
-    std::set<std::string> have = g_smartSeen;
-    for (auto& t : l->tracks) have.insert(songKey(t));
-    std::thread([uri = g_plUri, arts, have = std::move(have), rng]() mutable {
-        std::vector<Track> out;
-        for (auto& a : arts) { int n = 0; for (auto& t : deezerRadio(a)) if (n < 5 && have.insert(songKey(t)).second) { out.push_back(t); n++; } }
-        std::shuffle(out.begin(), out.end(), rng);
+    std::set<std::string> have = g_smartSeen, arts;
+    for (auto& t : l->tracks) { have.insert(songKey(t)); arts.insert(lower(firstArtist(t.artist))); }
+    std::thread([gen = g_smartGen, seeds = std::move(seeds), have = std::move(have), arts = std::move(arts), used = g_smartArts]() mutable {
+        std::mt19937 rng{std::random_device{}()};
+        bool found = false;
+        for (auto& v : seeds) {
+            Track t = similarTo(v, have, arts, used, rng);
+            std::lock_guard lk(g_mx);
+            if (gen != g_smartGen) break;
+            if (t.uri.empty()) continue;
+            found = true;
+            g_smartSeen.insert(songKey(t)); g_smartArts.insert(lower(t.artist));
+            g_smartList.tracks.push_back(t);
+            wake();
+        }
         std::lock_guard lk(g_mx);
         g_smartBusy = false;
-        if (g_smartFor != uri) { g_smartT = -100; smartFill(); return; }  // tu as changé de liste entre-temps
-        for (auto& t : out) { g_smartSeen.insert(songKey(t)); g_smartList.tracks.push_back(t); }
+        if (gen != g_smartGen) { smartFill(); return; }  // liste ou ordre changés entre-temps
+        if (!found) g_smartT = now();
         spMatch(g_smartList.uri);
         wake();
     }).detach();
@@ -2025,7 +2097,15 @@ static void ytPlay(const Track& t) {
     }
     if (!fileExists(cachePath(t)) && g_status.empty()) g_status = "Searching for \"" + t.title + "\"...";
     int gen = g_gen;
-    std::thread([gen, cur = t, next = upcoming(g_set.prefetch)] {
+    static double asked = -10;
+    bool quick = now() - asked < kPlayGap;  // « suivant » plusieurs fois de suite : on attend de savoir lequel
+    asked = now();
+    std::thread([gen, quick, cur = t, next = upcoming(g_set.prefetch)] {
+        if (quick) {
+            std::this_thread::sleep_for(std::chrono::duration<double>(kPlayGap));
+            std::lock_guard lk(g_mx);
+            if (gen != g_gen) return;
+        }
         fs::path path = ytDownload(cur);
         {
             std::lock_guard lk(g_mx);
@@ -2080,7 +2160,14 @@ static void downloadAll(const List& l) {
 
 static std::vector<Track> g_back;  // titres joués avant celui en cours, le dernier à la fin : « précédent » en aléatoire
 static bool g_backing = false;     // on y retourne : le titre quitté n'y entre pas
+static void spPlay() {  // demande le titre en cours au lecteur Spotify
+    g_playAt = 0; g_playSent = now();
+    if (g_spWeb) { swPost({{"cmd", "play"}, {"id", g_cur.uri.substr(g_cur.uri.rfind(':') + 1)}}); return; }
+    wvPost({{"cmd", "expect"}, {"uri", g_cur.uri}});
+    send({{"cmd", "api"}, {"id", "play:" + std::to_string(g_gen.load())}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {g_cur.uri}}}}});
+}
 static void startTrack(const Track& t) {
+    g_playAt = 0;
     if (g_has && !g_backing && g_cur.uri != t.uri) { g_back.push_back(g_cur); if (g_back.size() > 200) g_back.erase(g_back.begin()); }
     logListen();  // le titre d'avant compte dans les stats s'il a été écouté au moins 30 s
     g_cur = t; g_has = true;
@@ -2099,11 +2186,8 @@ static void startTrack(const Track& t) {
         g_sp = true; g_spApple = apple; g_spWeb = web; g_loading = true; g_spPaused = false;
         g_spPos = 0; g_spDur = t.ms; g_spT = now();
         if (apple) amPost({{"cmd", "play"}, {"id", t.uri.substr(11)}});
-        else if (web) swPost({{"cmd", "play"}, {"id", t.uri.substr(t.uri.rfind(':') + 1)}});
-        else {
-            wvPost({{"cmd", "expect"}, {"uri", t.uri}});
-            send({{"cmd", "api"}, {"id", "play:" + std::to_string(g_gen.load())}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {t.uri}}}}});
-        }
+        else if (now() - g_playSent >= kPlayGap) spPlay();
+        else { g_playAt = g_playSent + kPlayGap; webCmd({{"cmd", "stop"}}); }  // trop vite : seul le dernier titre choisi sera demandé (tick)
         return;
     }
     if ((spotify || apple) && g_set.source == 1) {  // officiel uniquement
@@ -2128,6 +2212,7 @@ static void play(const std::string& uri, int tr, const std::vector<int>* view = 
     List* l = findList(uri);
     if (!l || l->tracks.empty()) return;
     g_plUri = uri;
+    smartReset(); g_sinceSmart = 0;
     if (view && !view->empty()) g_order = *view;
     else { g_order.resize(l->tracks.size()); for (int i = 0; i < (int)g_order.size(); i++) g_order[i] = i; }
     auto it = std::find(g_order.begin(), g_order.end(), tr);
@@ -2149,10 +2234,11 @@ static void spModes(bool shuffle) {  // le lecteur Spotify suit : Discord et l'a
 static void toggleRepeat() { g_repeat = !g_repeat; spModes(false); }
 static void setShuffle(int mode, bool tell = true) {  // 0 non, 1 aléatoire, 2 smart shuffle
     const bool was = g_shuffle;
+    if (mode == 2 && !g_smart) g_sinceSmart = 1;  // la chanson en cours est la 1re des 3
     g_shuffle = mode > 0; g_smart = mode == 2;
     if (g_set.shuffle != mode) { g_set.shuffle = mode; saveSettings(); }
-    smartFill();
-    if (g_shuffle == was) return;  // aléatoire <-> smart : l'ordre reste le même
+    if (g_shuffle == was) { smartFill(); return; }  // aléatoire <-> smart : l'ordre reste le même
+    smartReset();
     if (tell) spModes(true);
     if (g_order.empty()) return;
     g_pos = std::min(g_pos, (int)g_order.size() - 1);
@@ -2165,6 +2251,7 @@ static void setShuffle(int mode, bool tell = true) {  // 0 non, 1 aléatoire, 2 
         std::sort(g_order.begin(), g_order.end());  // shortcut: oublie un tri de colonne choisi avant, rejoue la liste pour le retrouver
         g_pos = (int)(std::find(g_order.begin(), g_order.end(), cur) - g_order.begin());
     }
+    smartFill();
 }
 
 static void toggleShuffle() { setShuffle((g_set.shuffle + 1) % 3); }
@@ -2348,12 +2435,14 @@ static void onTrackEnd() {
 }
 
 static void togglePlay() {
+    if (g_playAt > 0) { g_spPaused = !g_spPaused; return; }  // pas encore demandé à Spotify
     if (!g_has || g_loading) return;
     if (g_sp) { g_spPos = posMs(); g_spT = now(); g_spPaused = !g_spPaused; webCmd({{"cmd", "toggle"}}); return; }
     if (plat::audioPaused()) plat::audioResume(); else plat::audioPause();
 }
 
 static void seekMs(double ms) {
+    if (g_playAt > 0) return;
     if (g_sp) {
         g_spPos = ms; g_spT = now();
         if (g_spWeb) swPost({{"cmd", "seek"}, {"ms", ms}});
@@ -2658,6 +2747,7 @@ static const char* kAppleJs = R"JS((() => {
 
 // Position, pause, durée envoyées chaque seconde par un lecteur officiel (Spotify ou Apple).
 static void webState(const json& j) {
+    if (g_playAt > 0) return;  // c'est encore l'ancien titre
     if (j.value("none", false)) { g_spPaused = true; return; }
     double pos = jnum(j, "pos"), dur = jnum(j, "dur");
     bool paused = j.value("paused", true);
@@ -3113,7 +3203,7 @@ static bool iconBtn(const char* id, const char* icon, float size, bool active = 
 static bool shuffleBtn(const char* id, float size) {  // une étoile en plus pour le smart shuffle
     ImVec2 c = ImGui::GetCursorScreenPos() + ImVec2{size * 0.8f, size * 0.24f};
     bool r = iconBtn(id, I_SHUFFLE, size, g_shuffle);
-    ImGui::SetItemTooltip("%s", g_smart ? "Smart shuffle: every 3 songs, one you don't have, picked for this playlist" : g_shuffle ? "Shuffle on (click again for smart shuffle)" : "Shuffle");
+    ImGui::SetItemTooltip("%s", g_smart ? "Smart shuffle: every 3 songs, one in the same style that isn't in this playlist" : g_shuffle ? "Shuffle on (click again for smart shuffle)" : "Shuffle");
     if (g_smart) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         float a = size * 0.15f, b = a * 0.28f;
@@ -6694,7 +6784,7 @@ static void settingsView() {
         section("Games");
         label("Pause during games");
         changed |= ImGui::Checkbox("##gp", &g_set.gamePause);
-        hint("the wallpaper and the desktop lyrics stop while a game or a video is in full screen");
+        hint("the wallpaper and the desktop lyrics stop while a game is in full screen (not Discord or a browser)");
         label("Overlay");
         changed |= ImGui::Combo("##ov", &g_set.overlay, "Off\0During full-screen games\0Always\0");
         hint("the song and the line being sung over your game; the mouse goes through it");
@@ -7287,7 +7377,7 @@ static void queueView() {
         int k = 0;
         for (auto& x : nextUp(30)) {
             std::string id = "n" + std::to_string(++k);
-            if (row(x.t, id.c_str(), false, x.pos < 0)) { if (x.pos < 0) playSmart(-1 - x.pos); else playPos(x.pos); break; }
+            if (row(x.t, id.c_str(), false, x.pos < 0)) { if (x.pos < 0) playSmart(-1 - x.pos); else { smartReset(); playPos(x.pos); smartFill(); } break; }
         }
     }
 }
@@ -9558,6 +9648,7 @@ void app::initUI() {
 
 int app::timeoutMs(bool visible, bool front) {
     std::lock_guard lk(g_mx);
+    if (g_playAt > 0 && !g_spPaused) return 30;
     if (visible && g_anim) return 15;     // animations : fluide, plafonné à ~60 images/s
     if (visible && g_animBg) return 33;   // fond animé, particules : ~30 images/s
     if (visible && g_animSlow) return 80; // pochette floue qui dérive : 12 images/s
@@ -9580,6 +9671,7 @@ bool app::tick() {
         crossfade();
         if (!g_sp && g_has && !g_loading && !g_failed && plat::audioEnded()) onTrackEnd();
         if (g_spEnded) { g_spEnded = false; onTrackEnd(); }
+        if (g_playAt > 0 && !g_spPaused && now() >= g_playAt) { if (g_sp && !g_spApple) spPlay(); else g_playAt = 0; }
         partyTick();
         if (isPlaying() && (g_lyricsOpen || g_full || (g_mini && g_miniLyrics) || g_set.deskLyrics)) ensureLyrics(g_cur, false);  // même caché : déjà là quand on revient (Alt+Tab)
         if (g_sleepAt > 0 && now() >= g_sleepAt) { g_sleepAt = 0; pausePlayback(); g_status = "Sleep timer: playback stopped"; }
