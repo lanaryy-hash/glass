@@ -1261,11 +1261,11 @@ void plat::setDesktopBg(bool on, bool clear) {
     if (g_desk.swap && SUCCEEDED(g_desk.swap->GetBuffer(0, IID_PPV_ARGS(&bb)))) { g_dev->CreateRenderTargetView(bb, nullptr, &g_desk.rtv); bb->Release(); }
 }
 // Écran couvert par un jeu (ou une vidéo) en plein écran, nullptr sinon. Vérifié 4 fois par seconde au plus.
+static double g_gameAt = -1;  // dernière vérification ; -1 : tout de suite
 static HMONITOR gameScreen() {
-    static double last = -1;
     static HMONITOR found = nullptr;
-    if (nowS() - last < 0.25) return found;
-    last = nowS(); found = nullptr;
+    if (nowS() - g_gameAt < 0.25) return found;
+    g_gameAt = nowS(); found = nullptr;
     HWND h = GetForegroundWindow();
     DWORD pid = 0;
     if (!h || !IsWindowVisible(h) || !GetWindowThreadProcessId(h, &pid) || pid == GetCurrentProcessId()) return found;
@@ -1621,6 +1621,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ImGui_ImplDX11_Init(g_dev, g_ctx);
     app::initUI();
 
+    // Alt+Tab : réveille la boucle tout de suite, le bureau et le bandeau n'attendent plus leur prochaine vérification (jusqu'à 1 s)
+    HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { g_gameAt = -1; }, 0, 0, WINEVENT_OUTOFCONTEXT);
+
     // Boucle à la demande : on ne redessine que s'il se passe quelque chose (0 % CPU au repos).
     double last = 0;     // fin de la dernière image (ou dernier réveil si la fenêtre ne se voit pas)
     bool wanted = true;  // une image est demandée
@@ -1679,6 +1682,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         last = nowS();
     }
 
+    if (fgHook) UnhookWinEvent(fgHook);
     showTray(false);
     overlayClose();
     plat::setDesktopBg(false);  // l'image du bureau revient

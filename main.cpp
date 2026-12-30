@@ -1563,11 +1563,12 @@ static bool moreLyricsNow(const Track& t, bool haveText, std::vector<LyricLine>&
     return false;
 }
 static void moreLyrics(const Track& t, bool haveText) {  // g_mx tenu : cherche en arrière-plan, remplace si mieux
-    std::thread([t, haveText, bad = g_badLyr[t.uri]] {
+    bool tryLrc = !g_lyrSrc.empty() && lyrFamily(g_lyrSrc) == "spotify" && !g_badLyr[t.uri].count("lrclib");  // Spotify les a sans minutage : LRCLIB les a souvent minutées
+    std::thread([t, haveText, tryLrc, bad = g_badLyr[t.uri]] {
         std::vector<LyricLine> lines;
         bool synced = false;
         std::string src;
-        bool found = moreLyricsNow(t, haveText, lines, synced, src, bad);
+        bool found = (tryLrc && lrclib(t, lines, synced, src) && synced) || moreLyricsNow(t, haveText, lines, synced, src, bad);
         std::lock_guard lk(g_mx);
         if (g_lyrKey != t.uri) return;  // on écoute autre chose
         if (!found) { if (g_lyr.empty()) g_lyrState = 3; wake(); return; }
@@ -1980,18 +1981,18 @@ static void smartFill() {  // g_mx tenu ; en cherche d'autres quand il en reste 
 }
 
 // La suite de la liste, suggestions comprises. pos : place dans g_order ; -1, -2... : 1re, 2e suggestion.
-struct Next { int pos; const Track* t; };
+struct Next { int pos; Track t; };
 static std::vector<Next> nextUp(int n) {
     std::vector<Next> out;
     List *l = findList(g_plUri), *s = smartList();
     int sug = 0, since = g_sinceSmart;
     for (int k = 1; l && (int)out.size() < n && k < (int)g_order.size(); k++) {
         if (s && since >= kSmartEvery && sug < (int)s->tracks.size()) {
-            out.push_back({-1 - sug, &s->tracks[sug]}); sug++; since = 0;
+            out.push_back({-1 - sug, s->tracks[sug]}); sug++; since = 0;
             if ((int)out.size() >= n) break;
         }
         int pos = (g_pos + k) % (int)g_order.size();
-        if (g_order[pos] < (int)l->tracks.size()) { out.push_back({pos, &l->tracks[g_order[pos]]}); since++; }
+        if (g_order[pos] < (int)l->tracks.size()) { out.push_back({pos, l->tracks[g_order[pos]]}); since++; }
     }
     return out;
 }
@@ -2009,7 +2010,7 @@ static void playSmart(int i) {  // la i-ème suggestion en attente ; celles d'av
 // Les prochains titres : la file d'attente d'abord, puis la suite de la liste.
 static std::vector<Track> upcoming(int n) {
     std::vector<Track> out(g_queue.begin(), g_queue.begin() + std::min<size_t>(n, g_queue.size()));
-    for (auto& x : nextUp(n - (int)out.size())) out.push_back(*x.t);
+    for (auto& x : nextUp(n - (int)out.size())) out.push_back(std::move(x.t));
     return out;
 }
 
@@ -5688,7 +5689,7 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
     }
     ImGui::PopFont();
     ImGui::Dummy({0, h * 0.55f});
-    if (!g_lyrSrc.empty()) ImGui::TextDisabled("Lyrics: %s", g_lyrSrc.c_str());
+    if (!g_lyrSrc.empty()) ImGui::TextDisabled(g_lyrSynced ? "Lyrics: %s" : "Lyrics: %s (not synced for this song, so no karaoke or animation)", g_lyrSrc.c_str());
     if (g_lyrSynced && targetScroll >= 0 && ImGui::GetTime() - userScrollT > 3) {  // suit la ligne chantée
         float cur = ImGui::GetScrollY(), d = targetScroll - cur;
         if (std::fabs(d) > 0.5f) {
@@ -7035,11 +7036,9 @@ static void shareCard(const plat::ShareCard& c) {  // g_mx tenu
     }).detach();
 }
 
-// Menu clic droit d'un titre (toutes les listes).
+// Menu clic droit d'un titre, où qu'il soit : listes, file d'attente, titre en cours.
 static void copyItems(const Track& t);
-static bool g_wasExtra = false;  // le titre retiré n'était que dans Glass (extras.json), pas sur Spotify
-static void trackMenu(List& l, int i, int& removeAt) {
-    Track t = l.tracks[i];
+static void songItems(Track t) {  // copie : ajouter à une playlist peut déplacer l'original
     if (ImGui::MenuItem("Play next")) g_queue.push_front(t);
     if (ImGui::MenuItem("Add to queue")) g_queue.push_back(t);
     if (!t.title.empty() && ImGui::MenuItem("Start radio")) g_radioFrom = t;
@@ -7057,6 +7056,12 @@ static void trackMenu(List& l, int i, int& removeAt) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Copy")) { copyItems(t); ImGui::EndMenu(); }
+    if (ImGui::MenuItem("Change cover (COV)...")) { g_coverTrack = t; g_openCover = true; }
+}
+static bool g_wasExtra = false;  // le titre retiré n'était que dans Glass (extras.json), pas sur Spotify
+static void trackMenu(List& l, int i, int& removeAt) {  // dans une liste : on peut aussi le retirer
+    Track t = l.tracks[i];
+    songItems(t);
     if (l.own && ImGui::MenuItem("Remove from this playlist")) removeAt = i;
     if (isExtra(l.uri, t.uri) && ImGui::MenuItem("Remove from this playlist (in Glass only)")) {
         auto& ex = g_extras[l.uri];
@@ -7070,7 +7075,6 @@ static void trackMenu(List& l, int i, int& removeAt) {
         removeAt = i;
     }
     if (l.uri == "local" && ImGui::MenuItem("Remove from My Music")) removeAt = i;
-    if (ImGui::MenuItem("Change cover (COV)...")) { g_coverTrack = t; g_openCover = true; }
 }
 
 // Historique des pages (g_view) pour les flèches retour / avant, avec le défilement de chaque page.
@@ -7259,7 +7263,7 @@ static void queueView() {
         ImVec2 p = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x, h = 52 * S;
         bool dbl = ImGui::Selectable("##q", playing, ImGuiSelectableFlags_AllowDoubleClick, {w - 40 * S, h}) && ImGui::IsMouseDoubleClicked(0);
-        if (ImGui::BeginPopupContextItem("copy")) { ImGui::TextDisabled("Copy"); copyItems(t); ImGui::EndPopup(); }
+        if (ImGui::BeginPopupContextItem("song")) { songItems(t); ImGui::EndPopup(); }
         coverAt(dl, t.image, "", p + ImVec2{4 * S, 6 * S}, 40 * S, 6 * S);
         textAt(dl, p + ImVec2{56 * S, 7 * S}, w - 110 * S, playing ? accU() : col(1, 1, 1, 0.95f), t.title);
         textAt(dl, p + ImVec2{56 * S, 27 * S}, w - 110 * S, smart ? accU() : col(1, 1, 1, 0.55f), smart ? u8"Suggested · " + t.artist : t.artist);
@@ -7283,7 +7287,7 @@ static void queueView() {
         int k = 0;
         for (auto& x : nextUp(30)) {
             std::string id = "n" + std::to_string(++k);
-            if (row(*x.t, id.c_str(), false, x.pos < 0)) { if (x.pos < 0) playSmart(-1 - x.pos); else playPos(x.pos); break; }
+            if (row(x.t, id.c_str(), false, x.pos < 0)) { if (x.pos < 0) playSmart(-1 - x.pos); else playPos(x.pos); break; }
         }
     }
 }
@@ -8286,7 +8290,7 @@ static void playerBar() {
         textAt(dl, {o.x + cs + 14 * S, cy + 2 * S}, tw, col(1, 1, 1, 0.6f), t->artist);
         ImGui::SetCursorScreenPos({o.x, cy - cs / 2});
         if (ImGui::InvisibleButton("##now", {cs + tw, cs})) { if (findList(g_plUri)) g_view = g_plUri; g_lyricsOpen = false; }
-        if (ImGui::BeginPopupContextItem("copy")) { ImGui::TextDisabled("Copy"); copyItems(*t); ImGui::EndPopup(); }
+        if (ImGui::BeginPopupContextItem("song")) { songItems(*t); ImGui::EndPopup(); }
         ImGui::SetCursorScreenPos({o.x + cs + 14 * S + tw + 6 * S, cy - 17 * S});
         bool fav = isFav(t->uri);
         if (iconBtn("fav", fav ? I_HEART : I_HEART_O, 34 * S, fav)) toggleFav(*t);
@@ -9577,6 +9581,7 @@ bool app::tick() {
         if (!g_sp && g_has && !g_loading && !g_failed && plat::audioEnded()) onTrackEnd();
         if (g_spEnded) { g_spEnded = false; onTrackEnd(); }
         partyTick();
+        if (isPlaying() && (g_lyricsOpen || g_full || (g_mini && g_miniLyrics) || g_set.deskLyrics)) ensureLyrics(g_cur, false);  // même caché : déjà là quand on revient (Alt+Tab)
         if (g_sleepAt > 0 && now() >= g_sleepAt) { g_sleepAt = 0; pausePlayback(); g_status = "Sleep timer: playback stopped"; }
         {  // minuterie : les 30 dernières secondes, le son descend doucement (remis à son niveau une fois arrêté)
             float vm = g_sleepAt > 0 ? (float)std::clamp((g_sleepAt - now()) / 30.0, 0.0, 1.0) : 1.f;
@@ -9923,9 +9928,9 @@ void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& s
     g_onDesk = false;
     g_artScreens = nullptr;
     g_deskFps = g_anim || g_animBg ? 30 : g_animSlow ? 12 : 1;
-    g_anim = wa; g_animBg = wb; g_animSlow = ws;
     if (g_set.deskStats && !screens.empty()) deskWidget(dl, screens[0]);
     if (g_set.deskLyrics && !scene && !still && !screens.empty()) deskLyrics(dl, screens[0]);
+    g_anim = wa; g_animBg = wb; g_animSlow = ws;
 }
 
 bool app::caption(float x, float y, float w, float) {
