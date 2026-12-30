@@ -158,7 +158,14 @@ async fn load_tracks(s: Session, uri: String) {
 
 async fn load_library(s: Session) {
     let mut items = vec![json!({"uri": "spotify:collection", "name": "Liked Songs", "image": ""})];
-    if let Ok(bytes) = s.spclient().get_rootlist(0, Some(500)).await {
+    let mut root = s.spclient().get_rootlist(0, Some(500)).await;
+    for _ in 0..2 {  // raté (réseau, Spotify occupé) : deux autres essais
+        if root.is_ok() { break; }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        root = s.spclient().get_rootlist(0, Some(500)).await;
+    }
+    if let Err(e) = &root { emit(json!({"ev": "status", "msg": format!("Couldn't load your Spotify playlists: {e}")})); }
+    if let Ok(bytes) = root {
         if let Ok(root) = SelectedListContent::parse_from_bytes(&bytes) {
             let uris: Vec<String> = root.contents.items.iter().map(|i| i.uri().to_string())
                 .filter(|u| u.starts_with("spotify:playlist:")).collect();
@@ -470,7 +477,7 @@ async fn main() {
 
     let mut fresh = false;  // connexion faite à l'instant dans le navigateur
     let mut creds = cache.as_ref().and_then(Cache::credentials);
-    let mut session = loop {
+    let session = loop {
         let c = match creds.take() {
             Some(c) => c,
             None => {
@@ -484,7 +491,14 @@ async fn main() {
         emit(json!({"ev": "status", "msg": "Connecting to Spotify..."}));
         let s = Session::new(config.clone(), cache.clone());
         match s.connect(c, true).await {
-            Ok(()) => break s,
+            Ok(()) => {
+                // librespot arrête tout le programme (exit) quand Spotify annonce un compte sans Premium. Cette connexion n'a servi qu'à s'identifier :
+                // elle est fermée ici, avant l'annonce (un seul thread et pas d'await : rien n'a encore été lu). La bibliothèque et les paroles passent par le web.
+                let web = Session::new(config.clone(), cache.clone());
+                web.set_username(&s.username());
+                web.set_auth_data(&s.auth_data());
+                break web;
+            }
             Err(e) => emit(json!({"ev": "status", "msg": format!("Session expired ({e}), reconnecting...")})),
         }
     };
@@ -518,13 +532,6 @@ async fn main() {
     while let Some(line) = cmds.recv().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        // coupure du réseau, PC sorti de veille : librespot ne réutilise pas une session perdue, il en faut une neuve
-        if session.is_invalid() && matches!(v["cmd"].as_str(), Some("library" | "tracks" | "lyrics")) {
-            if let Some(c) = cache.as_ref().and_then(Cache::credentials) {
-                let n = Session::new(config.clone(), cache.clone());
-                if let Ok(Ok(())) = tokio::time::timeout(std::time::Duration::from_secs(15), n.connect(c, true)).await { session = n; }
-            }
-        }
         match v["cmd"].as_str().unwrap_or("") {
             "library" => { tokio::spawn(load_library(session.clone())); }
             "tracks" => { tokio::spawn(load_tracks(session.clone(), s("uri"))); }

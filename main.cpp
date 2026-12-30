@@ -1263,10 +1263,10 @@ static void startEngine() {
 #else
     fs::path exe = g_bin / "glass-engine";
 #endif
-    if (!fs::exists(exe)) { g_status = "glass-engine missing: rebuild Glass"; return; }
+    if (!fs::exists(exe)) { g_status = ustr(exe.filename()) + " is missing: unzip the whole Glass folder again (or check your antivirus)"; return; }
     int gen = ++g_engGen;
     g_engineOk = plat::engineStart(exe, onEngine, [gen] { std::lock_guard lk(g_mx); if (gen == g_engGen) g_engineOk = g_spReady = false; });
-    if (!g_engineOk) g_status = "Couldn't start glass-engine";
+    if (!g_engineOk) g_status = "Couldn't start " + ustr(exe.filename()) + " (blocked by an antivirus?)";
 }
 
 static void logout() {  // oublie le compte Spotify et redemande la connexion
