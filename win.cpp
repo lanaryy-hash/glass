@@ -1007,7 +1007,71 @@ void plat::notify(const std::string& title, const std::string& artist, const std
     }).detach();
 }
 
+// ---------- barre des tâches : boutons sous l'aperçu de la fenêtre (précédent, lecture / pause, suivant) ----------
+static bool g_playing = false;
+static UINT g_taskMsg = 0;  // Windows vient de créer notre bouton dans la barre des tâches (aussi après un redémarrage de l'Explorateur)
+static HICON glyphIcon(wchar_t c) {  // un caractère de la police d'icônes de Windows, clair ou foncé selon la barre des tâches
+    const int n = GetSystemMetrics(SM_CXSMICON);
+    DWORD light = 0, sz = sizeof light;
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &sz);
+    BITMAPINFO bi{}; bi.bmiHeader = {sizeof(BITMAPINFOHEADER), n, -n, 1, 32};
+    DWORD* px = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&px, nullptr, 0), mask = CreateBitmap(n, n, 1, 1, std::vector<BYTE>(n * n).data());
+    HFONT f = CreateFontW(-n, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe MDL2 Assets");
+    HGDIOBJ ob = SelectObject(dc, bmp), of = SelectObject(dc, f);
+    SetBkMode(dc, TRANSPARENT); SetTextColor(dc, 0xFFFFFF);
+    RECT r{0, 0, n, n};
+    DrawTextW(dc, &c, 1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP | DT_NOPREFIX);
+    GdiFlush();
+    if (px) for (int i = 0; i < n * n; i++) px[i] = (px[i] & 255) << 24 | (light ? 0x202020 : 0xFFFFFF);  // luminosité -> transparence
+    SelectObject(dc, of); SelectObject(dc, ob);
+    ICONINFO ii{TRUE, 0, 0, mask, bmp};
+    HICON h = CreateIconIndirect(&ii);
+    DeleteObject(f); DeleteObject(bmp); DeleteObject(mask); DeleteDC(dc);
+    return h;
+}
+static void taskButtons(bool add) {  // add : bouton tout neuf ; sinon, seulement si lecture / pause a changé
+    static ITaskbarList3* bar = nullptr;
+    static int last = -1;  // -1 : pas encore de boutons
+    if (!add && (last < 0 || last == (int)g_playing)) return;
+    if (!bar && (FAILED(CoCreateInstance(__uuidof(TaskbarList), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&bar))) || FAILED(bar->HrInit()))) return;
+    const struct { int cmd; wchar_t glyph; const wchar_t* tip; } k[3] = {{3, 0xE892, L"Previous"}, {1, g_playing ? (wchar_t)0xE769 : (wchar_t)0xE768, g_playing ? L"Pause" : L"Play"}, {2, 0xE893, L"Next"}};
+    THUMBBUTTON b[3]{};
+    for (int i = 0; i < 3; i++) {
+        b[i].dwMask = THB_ICON | THB_TOOLTIP | THB_FLAGS; b[i].dwFlags = THBF_ENABLED;
+        b[i].iId = k[i].cmd; b[i].hIcon = glyphIcon(k[i].glyph); wcscpy_s(b[i].szTip, k[i].tip);
+    }
+    if (SUCCEEDED(add ? bar->ThumbBarAddButtons(g_hwnd, 3, b) : bar->ThumbBarUpdateButtons(g_hwnd, 3, b))) last = g_playing;
+    for (auto& x : b) if (x.hIcon) DestroyIcon(x.hIcon);  // la barre des tâches garde sa copie
+}
+// Glass épinglé : l'épingle ouvre Glass.exe, mais la fenêtre est à GlassPlayer.exe. La même identité des deux côtés, sinon Windows montre deux icônes.
+static void fixPins() {
+    using Microsoft::WRL::ComPtr;
+    PWSTR dir = nullptr;
+    const std::wstring app = (g_bin / "Glass.exe").wstring(), player = (g_bin / "GlassPlayer.exe").wstring();
+    std::error_code ec;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_UserPinned, 0, nullptr, &dir))) for (auto& e : fs::directory_iterator(fs::path(dir) / "TaskBar", ec)) {
+        ComPtr<IShellLinkW> ln; ComPtr<IPersistFile> pf; ComPtr<IPropertyStore> ps;
+        wchar_t cur[MAX_PATH] = {};
+        if (_wcsicmp(e.path().extension().c_str(), L".lnk") || FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ln))) || FAILED(ln.As(&pf)) || FAILED(ln.As(&ps)) ||
+            FAILED(pf->Load(e.path().c_str(), STGM_READWRITE)) || FAILED(ln->GetPath(cur, MAX_PATH, nullptr, 0)) || (_wcsicmp(cur, app.c_str()) && _wcsicmp(cur, player.c_str()))) continue;  // seulement les épingles de ce Glass
+        PROPVARIANT id;
+        PropVariantInit(&id);
+        ps->GetValue(PKEY_AppUserModel_ID, &id);
+        bool ok = id.vt == VT_LPWSTR && !wcscmp(id.pwszVal, L"Glass.Player");
+        PropVariantClear(&id);
+        if (ok || FAILED(InitPropVariantFromString(L"Glass.Player", &id))) continue;
+        ln->SetPath(app.c_str());
+        ps->SetValue(PKEY_AppUserModel_ID, id); ps->Commit();
+        PropVariantClear(&id);
+        if (SUCCEEDED(pf->Save(nullptr, TRUE))) SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
+    CoTaskMemFree(dir);
+}
+
 void plat::nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing) {
+    g_playing = playing;
     if (title.empty()) return;
     smtcUpdate(title, artist, image, playing);
     if (!g_trayShown) return;  // infobulle de l'icône = titre en cours
@@ -1107,8 +1171,30 @@ static IDXGISwapChain* g_swap;
 static HANDLE g_frameWait;  // signalé quand le compositeur peut prendre une nouvelle image (latence 1)
 static const UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
+// Surface transparente posée sur une fenêtre (DirectComposition) : on voit ce qu'il y a derrière partout où rien n'est dessiné.
+struct Clear {
+    IDXGISwapChain1* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; IDCompositionDevice* dev = nullptr; IDCompositionTarget* tgt = nullptr; IDCompositionVisual* vis = nullptr;
+    void close() {
+        for (IUnknown* x : {(IUnknown*)rtv, (IUnknown*)vis, (IUnknown*)tgt, (IUnknown*)dev, (IUnknown*)swap}) if (x) x->Release();
+        *this = {};
+    }
+    bool open(HWND hwnd, int w, int h) {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> ad; ComPtr<IDXGIFactory2> f; ComPtr<ID3D11Texture2D> bb;
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = w; sd.Height = h; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (FAILED(g_dev->QueryInterface(IID_PPV_ARGS(&dd))) || FAILED(dd->GetAdapter(&ad)) || FAILED(ad->GetParent(IID_PPV_ARGS(&f))) || FAILED(f->CreateSwapChainForComposition(g_dev, &sd, nullptr, &swap)) ||
+            FAILED(swap->GetBuffer(0, IID_PPV_ARGS(&bb))) || FAILED(g_dev->CreateRenderTargetView(bb.Get(), nullptr, &rtv)) ||
+            FAILED(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&dev))) || FAILED(dev->CreateTargetForHwnd(hwnd, TRUE, &tgt)) || FAILED(dev->CreateVisual(&vis))) { close(); return false; }
+        vis->SetContent(swap); tgt->SetRoot(vis); dev->Commit();
+        return true;
+    }
+};
+
 // ---------- fond d'écran animé : une fenêtre glissée derrière les icônes du bureau (WorkerW), dessinée ~30 fois par seconde ----------
-static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; std::vector<ImVec4> mons; bool still = false, hidden = false; } g_desk;
+// clear : posée sur le fond d'écran de Windows (ou d'un autre logiciel), sans le remplacer ; elle ne couvre alors que l'écran principal (x, y).
+static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; Clear clear; int x = 0, y = 0, w = 0, h = 0; double last = 0; std::vector<ImVec4> mons; bool still = false, hidden = false; } g_desk;
 static HWND deskParent() {
     HWND progman = FindWindowW(L"Progman", nullptr);
     if (!progman) return nullptr;
@@ -1121,14 +1207,18 @@ static HWND deskParent() {
     if (!worker) worker = FindWindowExW(progman, nullptr, L"WorkerW", nullptr);  // Windows 11 récent : elle est dans Progman
     return worker ? worker : progman;
 }
-void plat::setDesktopBg(bool on) {
+void plat::setDesktopBg(bool on, bool clear) {
     if (g_desk.hwnd) {
+        const bool was = g_desk.clear.swap != nullptr;
+        g_desk.clear.close();
         if (g_desk.rtv) g_desk.rtv->Release();
         if (g_desk.swap) g_desk.swap->Release();
         DestroyWindow(g_desk.hwnd);
         g_desk = {};
-        std::wstring wall = widen(plat::wallpaper());  // l'image du bureau revient
-        SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wall.c_str(), 0);
+        if (!was) {  // l'image du bureau revient
+            std::wstring wall = widen(plat::wallpaper());
+            SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, (void*)wall.c_str(), 0);
+        }
     }
     if (!on || !g_dev) return;
     HWND parent = deskParent();
@@ -1147,6 +1237,16 @@ void plat::setDesktopBg(bool on) {
         if (mi.dwFlags & MONITORINFOF_PRIMARY) c->v->insert(c->v->begin(), rc); else c->v->push_back(rc);
         return TRUE;
     }, (LPARAM)&ms);
+    if (clear && !g_desk.mons.empty()) {
+        const ImVec4 m = g_desk.mons[0];
+        g_desk.hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, L"GlassDesktop", L"", WS_CHILD | WS_VISIBLE, (int)m.x, (int)m.y, (int)m.z, (int)m.w, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (g_desk.hwnd && g_desk.clear.open(g_desk.hwnd, (int)m.z, (int)m.w)) {
+            g_desk.x = (int)m.x; g_desk.y = (int)m.y; g_desk.w = (int)m.z; g_desk.h = (int)m.w;
+            g_desk.mons = {{0, 0, m.z, m.w}};
+            return;
+        }
+        if (g_desk.hwnd) DestroyWindow(g_desk.hwnd);  // transparence refusée : comme avant, avec une copie de l'image du bureau
+    }
     g_desk.hwnd = CreateWindowExW(0, L"GlassDesktop", L"", WS_CHILD | WS_VISIBLE, 0, 0, g_desk.w, g_desk.h, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_desk.hwnd) return;
     IDXGIDevice* dd = nullptr; IDXGIAdapter* ad = nullptr; IDXGIFactory* f = nullptr;
@@ -1209,7 +1309,7 @@ static bool inside(const RECT& k, const std::vector<RECT>& over) {  // k entièr
 static std::vector<ImVec4> deskSeen() {  // parties du bureau encore visibles : écrans entiers, ou la bande de la barre des tâches (translucide) sous une fenêtre agrandie
     std::vector<ImVec4> seen;
     const std::vector<RECT> over = coveringWindows(nullptr);
-    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN) + g_desk.x, vy = GetSystemMetrics(SM_YVIRTUALSCREEN) + g_desk.y;
     for (const ImVec4& m : g_desk.mons) {
         MONITORINFO mi{sizeof mi};
         if (!GetMonitorInfoW(MonitorFromPoint({(LONG)(m.x + m.z / 2) + vx, (LONG)(m.y + m.w / 2) + vy}, MONITOR_DEFAULTTONEAREST), &mi) || !inside(mi.rcWork, over)) { seen.push_back(m); continue; }
@@ -1252,7 +1352,8 @@ static void renderTo(ID3D11RenderTargetView* rtv, IDXGISwapChain* swap, ImVec2 s
 }
 
 static void deskRender() {
-    if (!g_desk.rtv || ImGui::GetFrameCount() == 0) return;
+    const bool clear = g_desk.clear.swap != nullptr;
+    if ((!g_desk.rtv && !clear) || ImGui::GetFrameCount() == 0) return;
     bool still = gameScreen() && app::gamePause();
     if (still && g_desk.still) return;  // jeu en plein écran : plus rien à dessiner
     double t = nowS();
@@ -1261,14 +1362,14 @@ static void deskRender() {
     const std::vector<ImVec4> seen = still ? g_desk.mons : deskSeen();  // image figée : entière, elle reste en place au retour du jeu
     if ((g_desk.hidden = seen.empty())) return;  // tout est caché derrière des fenêtres : la dernière image reste en place
     ImVec2 size{(float)g_desk.w, (float)g_desk.h};
-    renderTo(g_desk.rtv, g_desk.swap, size, 1, [&](ImDrawList* dl) { app::desktopFrame(dl, size, g_desk.mons, seen, still); });
+    if (clear && GetWindow(g_desk.hwnd, GW_HWNDPREV)) SetWindowPos(g_desk.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);  // devant le fond animé d'un autre logiciel, même ouvert après
+    renderTo(clear ? g_desk.clear.rtv : g_desk.rtv, clear ? g_desk.clear.swap : g_desk.swap, size, 1, [&](ImDrawList* dl) { app::desktopFrame(dl, size, g_desk.mons, seen, still, clear); });
 }
 
 // ---------- bandeau par-dessus les jeux : petite fenêtre transparente (DirectComposition), traversée par la souris ; rien n'est injecté dans le jeu ----------
-static struct Over { HWND hwnd = nullptr; IDXGISwapChain1* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; IDCompositionDevice* dev = nullptr; IDCompositionTarget* tgt = nullptr; IDCompositionVisual* vis = nullptr;
-                     int w = 0, h = 0; float s = 0; bool shown = false; } g_over;
+static struct Over { HWND hwnd = nullptr; Clear c; int w = 0, h = 0; float s = 0; bool shown = false; } g_over;
 static void overlayClose() {
-    for (IUnknown* x : {(IUnknown*)g_over.rtv, (IUnknown*)g_over.vis, (IUnknown*)g_over.tgt, (IUnknown*)g_over.dev, (IUnknown*)g_over.swap}) if (x) x->Release();
+    g_over.c.close();
     if (g_over.hwnd) DestroyWindow(g_over.hwnd);
     g_over = {};
 }
@@ -1280,15 +1381,7 @@ static bool overlayOpen(float s) {
     g_over.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, L"GlassOverlay", L"", WS_POPUP, 0, 0, g_over.w, g_over.h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     if (!g_over.hwnd) return false;
     SetLayeredWindowAttributes(g_over.hwnd, 0, 255, LWA_ALPHA);
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> ad; ComPtr<IDXGIFactory2> f; ComPtr<ID3D11Texture2D> bb;
-    DXGI_SWAP_CHAIN_DESC1 sd{};
-    sd.Width = g_over.w; sd.Height = g_over.h; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-    if (FAILED(g_dev->QueryInterface(IID_PPV_ARGS(&dd))) || FAILED(dd->GetAdapter(&ad)) || FAILED(ad->GetParent(IID_PPV_ARGS(&f))) || FAILED(f->CreateSwapChainForComposition(g_dev, &sd, nullptr, &g_over.swap)) ||
-        FAILED(g_over.swap->GetBuffer(0, IID_PPV_ARGS(&bb))) || FAILED(g_dev->CreateRenderTargetView(bb.Get(), nullptr, &g_over.rtv)) ||
-        FAILED(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&g_over.dev))) || FAILED(g_over.dev->CreateTargetForHwnd(g_over.hwnd, TRUE, &g_over.tgt)) || FAILED(g_over.dev->CreateVisual(&g_over.vis))) return false;
-    g_over.vis->SetContent(g_over.swap); g_over.tgt->SetRoot(g_over.vis); g_over.dev->Commit();
+    if (!g_over.c.open(g_over.hwnd, g_over.w, g_over.h)) return false;
     return true;
 }
 static int overlayRender() {  // délai avant la prochaine vérification, -1 = rien à surveiller
@@ -1310,7 +1403,7 @@ static int overlayRender() {  // délai avant la prochaine vérification, -1 = r
         SetWindowPos(g_over.hwnd, HWND_TOPMOST, x, pos < 3 ? m.top + gap : m.bottom - g_over.h - gap, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // repassé devant à chaque phrase
         g_over.shown = true;
         ImVec2 size{(float)g_over.w, (float)g_over.h};
-        renderTo(g_over.rtv, g_over.swap, size, 0, [&](ImDrawList* dl) { app::overlayFrame(dl, size, s); });
+        renderTo(g_over.c.rtv, g_over.c.swap, size, 0, [&](ImDrawList* dl) { app::overlayFrame(dl, size, s); });
     }
     return o.waitMs;
 }
@@ -1326,7 +1419,9 @@ static void createRTV() {
 
 static LRESULT WINAPI wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
+    if (g_taskMsg && msg == g_taskMsg) { taskButtons(true); return 0; }
     switch (msg) {
+    case WM_COMMAND: if (HIWORD(wp) == THBN_CLICKED) { PostMessageW(hwnd, WM_HOTKEY, LOWORD(wp), 0); return 0; } break;  // boutons sous l'aperçu de la barre des tâches
     case WM_APP: g_wakePending = false; return 0;
     case WM_APP + 2: g_quitting = true; DestroyWindow(hwnd); return 0;  // après une mise à jour
     case WM_APP + 3: showWindowAgain(); return 0;                         // Glass relancé alors qu'il tournait déjà
@@ -1452,6 +1547,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             return 0;
         }
     }
+    SetCurrentProcessExplicitAppUserModelID(L"Glass.Player");  // la même identité que les raccourcis et les notifications
     {  // un seul Glass par dossier : relancer Glass remontre celui qui tourne (par ex. caché près de l'horloge)
         std::wstring key = (g_bin / "Glass.exe").wstring();  // le même nom que les anciennes versions : la mise à jour attend leur fermeture
         CharLowerW(key.data());
@@ -1489,6 +1585,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
 
     app::init();
+    fixPins();
+    g_taskMsg = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
     WNDCLASSEXW wc{sizeof wc, CS_CLASSDC, wndProc, 0, 0, inst, LoadIconW(inst, MAKEINTRESOURCEW(1)), LoadCursorW(nullptr, IDC_ARROW), nullptr, nullptr, L"Glass",
                    (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0)};
@@ -1558,7 +1656,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (visible && wanted && !g_resizeW && left(14.5)) continue;  // trop tôt : la souris envoie jusqu'à 1000 messages/s
         deskRender();
         ovWait = overlayRender();
-        if (app::tick()) continue;  // une boîte de dialogue s'est ouverte
+        const bool box = app::tick();
+        taskButtons(false);
+        if (box) continue;  // une boîte de dialogue s'est ouverte
         if (!visible) { if (wanted) last = nowS(); wanted = false; continue; }
         if (!wanted && !g_resizeW) continue;
         wanted = false;

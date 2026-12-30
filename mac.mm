@@ -954,7 +954,7 @@ void plat::httpStream(const std::string& url, const std::function<bool(const std
 }
 
 int plat::setHotkeys(const int*, int) { return 0; }  // raccourcis globaux : Windows seulement
-void plat::setDesktopBg(bool) {}                      // fond d'écran animé : Windows seulement
+void plat::setDesktopBg(bool, bool) {}                      // fond d'écran animé : Windows seulement
 
 bool plat::audioSpectrum(float* bands, int n) {  // pas de capture du son du système sur Mac : animation simulée
     for (int i = 0; i < n; i++) bands[i] = 0;

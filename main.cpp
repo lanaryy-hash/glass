@@ -2012,7 +2012,10 @@ static void downloadAll(const List& l) {
     }).detach();
 }
 
+static std::vector<Track> g_back;  // titres joués avant celui en cours, le dernier à la fin : « précédent » en aléatoire
+static bool g_backing = false;     // on y retourne : le titre quitté n'y entre pas
 static void startTrack(const Track& t) {
+    if (g_has && !g_backing && g_cur.uri != t.uri) { g_back.push_back(g_cur); if (g_back.size() > 200) g_back.erase(g_back.begin()); }
     logListen();  // le titre d'avant compte dans les stats s'il a été écouté au moins 30 s
     g_cur = t; g_has = true;
     if (g_set.notify) plat::notify(t.title, t.artist, t.album, t.image);
@@ -2071,8 +2074,15 @@ static void play(const std::string& uri, int tr, const std::vector<int>* view = 
 }
 
 // Aléatoire pendant la lecture : mélange la suite (le titre en cours reste en tête) ou remet l'ordre de la liste.
-static void toggleShuffle() {
+static void spModes(bool shuffle) {  // le lecteur Spotify suit : Discord et l'appli Spotify montrent les mêmes boutons allumés que Glass
+    if (!g_sp || g_spApple || g_spWeb || g_sdkDevice.empty()) return;
+    std::string what = shuffle ? std::string("shuffle?state=") + (g_shuffle ? "true" : "false") : std::string("repeat?state=") + (g_repeat ? "track" : "off");
+    send({{"cmd", "api"}, {"method", "PUT"}, {"path", "/v1/me/player/" + what + "&device_id=" + g_sdkDevice}});
+}
+static void toggleRepeat() { g_repeat = !g_repeat; spModes(false); }
+static void toggleShuffle(bool tell = true) {
     g_shuffle = !g_shuffle;
+    if (tell) spModes(true);
     if (g_order.empty()) return;
     g_pos = std::min(g_pos, (int)g_order.size() - 1);
     int cur = g_order[g_pos];
@@ -2225,6 +2235,25 @@ static void step(int d) {
     if (d == 0 && g_has) { Track t = g_cur; startTrack(t); return; }
     if (d > 0 && !g_queue.empty()) { Track t = g_queue.front(); g_queue.pop_front(); g_tr = -1; startTrack(t); return; }
     List* l = findList(g_plUri);
+    if (d < 0 && g_shuffle && g_has) {  // aléatoire : le titre vraiment joué avant, pas le voisin dans l'ordre mélangé ; « suivant » ramène ensuite à celui qu'on quitte
+        if (g_back.empty()) { step(0); return; }
+        Track t = g_back.back();
+        g_back.pop_back();
+        g_backing = true;
+        int i = -1, p = g_tr >= 0 ? g_pos : g_pos + 1;  // p : la place de ce qui vient après t
+        if (l) for (int k = 0; k < (int)g_order.size() && i < 0; k++) if (g_order[k] < (int)l->tracks.size() && l->tracks[g_order[k]].uri == t.uri) i = k;
+        if (i < 0 || g_tr < 0) g_queue.push_front(g_cur);  // l'un des deux vient de la file ou d'une autre liste
+        if (i >= 0) {
+            int v = g_order[i];
+            g_order.erase(g_order.begin() + i);
+            if (i < p) p--;
+            p = std::clamp(p, 0, (int)g_order.size());
+            g_order.insert(g_order.begin() + p, v);
+            playPos(p);
+        } else { g_tr = -1; startTrack(t); }
+        g_backing = false;
+        return;
+    }
     if (!l || g_order.empty()) return;
     int n = (int)g_order.size();
     if (d > 0 && g_plUri.rfind("radio:", 0) == 0) {
@@ -2379,12 +2408,12 @@ const wv = window.chrome && chrome.webview ? chrome.webview : {
   postMessage: m => webkit.messageHandlers.glass.postMessage(JSON.stringify(m)),
   addEventListener: (_, f) => { window.glassIn = d => f({data: d}); }
 };
-let player = null, waiting = [], expect = '';
+let player = null, waiting = [], expect = '', modes = {};
 const isExp = t => t && expect && (t.uri === expect || (t.linked_from && t.linked_from.uri === expect));
 wv.addEventListener('message', e => {
   const m = e.data;
   if (m.token) { const w = waiting; waiting = []; w.forEach(cb => cb(m.token)); return; }
-  if (m.cmd === 'expect') { expect = m.uri; return; }
+  if (m.cmd === 'expect') { expect = m.uri; modes = {}; return; }
   if (!player) return;
   if (m.cmd === 'toggle') player.togglePlay();
   else if (m.cmd === 'pause') player.pause();
@@ -2399,6 +2428,8 @@ window.onSpotifyWebPlaybackSDKReady = () => {
   const onState = s => {
     if (!s) return wv.postMessage({t: 'state', none: true});
     const c = s.track_window.current_track || {}, prev = s.track_window.previous_tracks || [];
+    const rep = s.repeat_mode > 0, shuf = !!s.shuffle;  // changés pendant le titre depuis Discord, le téléphone... ; à chaque nouveau titre, Glass redonne les siens (first)
+    if (isExp(c) && (rep !== modes.rep || shuf !== modes.shuf)) { wv.postMessage({t: 'modes', rep, shuf, first: modes.rep === undefined}); modes = {rep, shuf}; }
     // fin du titre attendu : il passe dans « précédents » (arrêt à 0 ou lecture auto d'autre chose)
     if (expect && prev.some(isExp) && (!isExp(c) || (s.paused && s.position === 0))) { expect = ''; wv.postMessage({t: 'ended'}); return; }
     wv.postMessage({t: 'state', paused: s.paused, pos: s.position, dur: s.duration});
@@ -2567,7 +2598,12 @@ static void onPlayer(const json& j) {  // messages de la page Spotify (g_mx tenu
     else if (t == "ready") { g_sdkDevice = jstr(j, "id"); g_sdkReady = true; setVolume(); webEq(); }
     else if (t == "notready") g_sdkReady = false;
     else if (t == "error") g_status = "Spotify player: " + jstr(j, "msg");
-    else if (t == "ended" && mine) g_spEnded = true;
+    else if (t == "ended" && mine) { if (g_repeat && posMs() < g_spDur - 5000) step(1); else g_spEnded = true; }  // quitté bien avant la fin : « suivant » appuyé dans Discord
+    else if (t == "modes" && mine) {
+        bool rep = j.value("rep", false), shuf = j.value("shuf", false), first = j.value("first", false);
+        if (rep != g_repeat) { if (first) spModes(false); else g_repeat = rep; }  // au début du titre, c'est Glass qui décide
+        if (shuf != g_shuffle) { if (first) spModes(true); else toggleShuffle(false); }
+    }
     else if (t == "state" && mine) webState(j);
     else if (t == "state" && !j.value("paused", true)) wvPost({{"cmd", "pause"}});  // démarré en retard : un seul son à la fois
 }
@@ -5283,7 +5319,7 @@ static std::string hkText(int mods, int key) {
     return t + ImGui::GetKeyName((ImGuiKey)key);
 }
 static bool deskOn() { return g_set.deskBg || g_set.deskStats || g_set.deskLyrics; }  // fond animé, carte de stats et/ou paroles sur le bureau
-static void applyDesk() { plat::setDesktopBg(deskOn()); }
+static void applyDesk() { plat::setDesktopBg(deskOn(), !g_set.deskBg && !(g_set.deskLyrics && g_set.deskLyrMode == 1)); }  // sans fond de Glass : posé sur celui de Windows
 static void applyHotkeys() {
     if (plat::setHotkeys(g_set.hk.data(), 5)) g_status = "A shortcut is already used by another app: pick another one";
 }
@@ -5359,6 +5395,7 @@ static void partyTick() {  // g_mx tenu
 
 // Un morceau de la phrase chantée, animé (style 1 à 5) : fill = largeur déjà chantée, u = échelle, ink = couleur du texte, a4 = couleur des lueurs.
 static void sungText(ImDrawList* dl, ImFont* f, float fs, ImVec2 tp, const char* sb, const char* se, float sw, float lh, float fill, int ls, float on, int idx, float u, ImVec4 a4, ImVec4 ink, bool first) {
+    if (isPlaying()) g_animBg = true;  // ~30 images/s même devant un fond immobile : sinon les effets saccadent ou ne se voient pas
     float tt = (float)fmod(now(), 3600);
     auto tone = [&](float a) { return ImGui::GetColorU32(ImVec4{ink.x, ink.y, ink.z, a}); };
     ImU32 full = tone(on), dim = tone(ls == 1 ? 0.1f * on : 0.3f * on);
@@ -6055,7 +6092,7 @@ static const struct { const char *name, *page, *more; } kSetOpts[] = {
     {"Text size", "Appearance", "zoom"}, {"List density", "Appearance", "compact"}, {"Album column", "Appearance", ""}, {"Animations", "Appearance", "effects"}, {"Particles", "Appearance", "sakura snow halloween"},
     {"Vinyl in full screen", "Appearance", "record"}, {"Glass logo", "Appearance", "icon"},
 #ifdef _WIN32
-    {"Animated desktop wallpaper", "Desktop & games", "ascii background"}, {"Stats on the desktop", "Desktop & games", "card"}, {"Lyrics on the desktop", "Desktop & games", "wallpaper cover full screen"},
+    {"Desktop wallpaper", "Desktop & games", "animated ascii background own lyrics"}, {"Stats on the desktop", "Desktop & games", "card"}, {"Lyrics on the desktop", "Desktop & games", "wallpaper cover full screen"},
     {"Pause during games", "Desktop & games", "fps performance full screen"}, {"Overlay", "Desktop & games", "game lyrics fps"},
     {"Close = minimize to tray", "System", ""}, {"Launch at Windows startup", "System", "boot"},
 #endif
@@ -6539,9 +6576,9 @@ static void settingsView() {
 #ifdef _WIN32
     if (page == "Desktop & games") {
         section("Desktop");
-        label("Animated desktop wallpaper");
-        if (ImGui::Checkbox("##desk", &g_set.deskBg)) { applyDesk(); changed = true; }
-        hint("the background you chose in Background, behind the icons of your Windows desktop, across all your screens");
+        label("Desktop wallpaper");
+        if (int own = g_set.deskBg; ImGui::Combo("##desk", &own, "Your own wallpaper\0Glass background, animated\0")) { g_set.deskBg = own; applyDesk(); changed = true; }
+        hint(g_set.deskBg ? "the background you chose in Background, behind your icons, across all your screens" : "Glass leaves your wallpaper alone; the lyrics and the stats just sit on it, even if it's animated");
         label("Stats on the desktop");
         if (ImGui::Checkbox("##dstat", &g_set.deskStats)) { applyDesk(); changed = true; }
         hint("a card with the minutes listened today, your top artist and your streak");
@@ -6551,8 +6588,8 @@ static void settingsView() {
         hint("the line being sung, big on your main screen; needs synced lyrics");
         if (g_set.deskLyrics) {
             label("Layout");
-            changed |= ImGui::Combo("##dlm", &g_set.deskLyrMode, "Line being sung\0Cover and all the lyrics\0");
-            if (g_set.deskLyrMode) hint("like the full-screen player: the big cover on the left, the lyrics on the right");
+            if (ImGui::Combo("##dlm", &g_set.deskLyrMode, "Line being sung\0Cover and all the lyrics\0")) { applyDesk(); changed = true; }
+            if (g_set.deskLyrMode) hint("like the full-screen player: the big cover on the left, the lyrics on the right; it covers your wallpaper");
             else {
                 label("Position");
                 changed |= ImGui::Combo("##dlp", &g_set.deskLyrPos, "Bottom\0Middle\0Top\0");
@@ -6591,6 +6628,9 @@ static void settingsView() {
         changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
         label("Sung line animation");
         changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, kLyrStyles);
+#ifdef _WIN32
+        hint("for the lyrics in this window, when they're synced; the desktop has its own in Desktop & games");
+#endif
         label("Translate lyrics");
         {
             static const char* codes[] = {"", "en", "fr", "es", "de", "it", "pt", "ja", "ko", "zh-CN", "ar", "ru", "tr"};
@@ -8167,7 +8207,7 @@ static void playerBar() {
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 2 + ps + gap, by + (ps - bs) / 2});
     if (iconBtn("next", I_NEXT, bs)) step(1);
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 3 + ps + gap, by + (ps - bs) / 2});
-    if (iconBtn("repeat", I_REPEAT1, bs, g_repeat)) g_repeat = !g_repeat;
+    if (iconBtn("repeat", I_REPEAT1, bs, g_repeat)) toggleRepeat();
     ImGui::SetItemTooltip("Repeat song");
 
     static float sv = 0;
@@ -8283,7 +8323,7 @@ static void miniPlayer(ImGuiViewport* vp) {  // fenêtre compacte, toujours au p
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 2 + ps + gap, by + (ps - bs) / 2});
     if (iconBtn("mnext", I_NEXT, bs)) step(1);
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 3 + ps + gap, by + (ps - bs) / 2});
-    if (iconBtn("mrep", I_REPEAT1, bs, g_repeat)) g_repeat = !g_repeat;
+    if (iconBtn("mrep", I_REPEAT1, bs, g_repeat)) toggleRepeat();
     ImGui::SetItemTooltip("Repeat song");
 
     // volume : molette n'importe où sur le mini-lecteur
@@ -8496,7 +8536,7 @@ static void fullPlayer(ImGuiViewport* vp) {
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 2 + ps + gap, by + (ps - bs) / 2});
     if (iconBtn("fnext", I_NEXT, bs)) step(1);
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 3 + ps + gap, by + (ps - bs) / 2});
-    if (iconBtn("frep", I_REPEAT1, bs, g_repeat)) g_repeat = !g_repeat;
+    if (iconBtn("frep", I_REPEAT1, bs, g_repeat)) toggleRepeat();
 
     float vy = by + ps + 24 * S, vw = cw * 0.6f;
     iconAt(dl, {cx - vw / 2 - 18 * S, vy + 8 * S}, I_VOL, 15 * S, col(1, 1, 1, 0.7f));
@@ -9686,7 +9726,7 @@ static bool deskScene(ImDrawList* dl, ImVec2 size, ImVec4 m, bool still) {
         float bh = rows[i].size() * lh, edge = std::min(y - top, top + h - y - bh) / (90 * s);  // s'efface en haut et en bas
         if (edge > 0) {
             float a = std::min(1.f, edge) * (isPlaying() ? 1.f : 0.6f);
-            if (i == cur) drawRows(dl, rows[i], g_bold, fs, {lx, y}, 0, a, sungPart(i, pos), 0.5f, ink, g_set.animations ? g_set.deskLyrStyle : 0, i, s);
+            if (i == cur) drawRows(dl, rows[i], g_bold, fs, {lx, y}, 0, a, sungPart(i, pos), 0.5f, ink, g_set.deskLyrStyle, i, s);
             else for (size_t j = 0; j < rows[i].size(); j++) dl->AddText(g_bold, fs, {lx, y + j * lh}, ImGui::ColorConvertFloat4ToU32({ink2.x, ink2.y, ink2.z, a * (i < cur ? 0.3f : 0.45f)}), rows[i][j].s.c_str());
         }
         y += bh + gap;
@@ -9706,7 +9746,7 @@ static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chant�
     float y = m.y + m.w * (g_set.deskLyrPos == 0 ? 0.76f : g_set.deskLyrPos == 1 ? 0.52f : 0.2f);  // bas de la phrase chantée
     ImVec4 ink, ink2;
     inkColors(g_set.deskLyrColor, ink, ink2);
-    int style = g_set.animations ? g_set.deskLyrStyle : 0;
+    int style = g_set.deskLyrStyle;  // un choix à part, comme dans la fenêtre : « Animations » ne le coupe pas
     float k = g_set.animations ? std::clamp(age / 350, 0.f, 1.f) : 1, on = isPlaying() ? 1.f : 0.5f;
     k = 1 - (1 - k) * (1 - k) * (1 - k);
     auto block = [&](int i, ImFont* f, float size, float y, bool up, float alpha, float fill, ImVec4 c4, int ls) {  // une phrase centrée, sur plusieurs lignes si besoin ; up : y = le bas du bloc
@@ -9764,7 +9804,7 @@ void app::overlayFrame(ImDrawList* dl, ImVec2 size, float s) {
     dl->AddText(g_bold, fs, {clip.x, a.y + 47 * s - fs * 0.55f + 6 * s * (1 - k)}, IM_COL32(255, 255, 255, (int)(255 * k)), big.c_str(), nullptr, 0, &clip);
 }
 
-void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still) {
+void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still, bool clear) {
     std::lock_guard lk(g_mx);
     bool wa = g_anim, wb = g_animBg, ws = g_animSlow;  // ceux de la fenêtre : le bureau a son propre rythme
     g_anim = g_animBg = g_animSlow = false;
@@ -9773,7 +9813,7 @@ void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& s
     bool scene = g_set.deskLyrics && g_set.deskLyrMode == 1 && !screens.empty() && deskScene(dl, size, screens[0], still);
     if (scene) {}
     else if (g_set.deskBg && !screens.empty()) paintBg(dl, {0, 0}, size, screens);  // le même fond que dans Glass, étalé sur tous les écrans
-    else {  // carte seule : l'image du bureau de Windows, remplie sur chaque écran comme le fait Windows
+    else if (!clear) {  // pas de transparence possible : l'image du bureau de Windows, remplie sur chaque écran comme le fait Windows
         std::string wall = plat::wallpaper();
         for (auto& m : screens) {
             ImVec2 p0{m.x, m.y}, p1{m.x + m.z, m.y + m.w};

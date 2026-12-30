@@ -43,7 +43,7 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **For you** — on Home, a new playlist every day: songs like your top artists of the month that you've never played.
 - **Visualizer backgrounds** — Settings > Background > *Visualizer*: circles, waves or particles dancing to the music (to the real sound on Windows).
 - **Desktop stats** (Windows) — a card on your desktop with your minutes listened today, top artist of the day and listening streak.
-- **Desktop lyrics** (Windows) — the line being sung, big on your wallpaper, with the next one below: position, size, colors (theme or album) and animation of your choice. Or the full-screen look: the big cover on the left, all the lyrics on the right.
+- **Desktop lyrics** (Windows) — the line being sung, big on your own wallpaper (Glass leaves it alone, even if it's animated) or on a Glass background, with the next one below: position, size, colors (theme or album) and animation of your choice. Or the full-screen look: the big cover on the left, all the lyrics on the right.
 - **Games** (Windows) — Settings > Desktop & games: the animated wallpaper and the desktop lyrics stop while a game is in full screen, and an optional overlay shows the song and the line being sung over a borderless game (the mouse goes through it).
 - **Listen together** — start a session (Settings > Discord & friends) and give your code: a friend's Glass plays the same song at the same moment (through the free ntfy.sh relay).
 - **Duplicates** — a button on each playlist shows the songs that are in it twice; one click keeps one of each in your own playlists.
@@ -59,7 +59,7 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Day and night themes** — Settings > Themes: one theme for the day, another for the night, switched at the hours you choose.
 - **Undo** (Ctrl+Z) — brings back a removed song, a deleted playlist, a cleared queue or a deleted theme.
 - **Full backup** — Settings > System: one file with your settings, playlists, themes, lyrics and listening history, to get everything back on another computer (accounts and music files not included).
-- **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, tray icon, start with Windows.
+- **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, previous / pause / next buttons under the taskbar preview (Windows), tray icon, start with Windows.
 
 Shortcuts: Space, Ctrl+arrows, Ctrl+K (quick search), Ctrl+Z (undo), Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
 

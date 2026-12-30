@@ -87,7 +87,7 @@ void restart();                                    // ferme Glass et le relance
 std::string installUpdate(const fs::path& zip);    // remplace Glass par la version du zip et relance ; "" si OK, sinon l'erreur
 void setMediaKeys(bool on);
 int setHotkeys(const int* hk, int n);  // n raccourcis globaux (modificateurs 1 Ctrl 2 Maj 4 Alt 8 Win, touche ImGuiKey) ; bits = ceux refusés (déjà pris)
-void setDesktopBg(bool on);            // fond animé sur le bureau, derrière les icônes (Windows)
+void setDesktopBg(bool on, bool clear = false);  // fond animé sur le bureau, derrière les icônes (Windows) ; clear : posé sur le fond d'écran existant, sans le remplacer
 void setStartup(bool on);
 void nowPlaying(const std::string& title, const std::string& artist, const std::string& image, bool playing);  // image : pochette (http...)
 void notify(const std::string& title, const std::string& artist, const std::string& album, const std::string& image, bool release = false);  // release : nouvelle sortie, montrée même si Glass est devant ; notification « nouveau titre » (image : pochette http...)
@@ -115,7 +115,7 @@ void frame();     // construit l'interface (entre NewFrame et Render)
 void dropped(const std::vector<fs::path>& paths);
 void onWeb(int id, const std::string& msg);  // msg {"t":"hidden"} : l'utilisateur a fermé la fenêtre de connexion
 void media(int cmd);
-void desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still);  // dessine le bureau ; screens : écrans (x, y, w, h), le principal d'abord  ; seen : parties pas cachées par une fenêtre ; still : image gardée figée, sans paroles
+void desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still, bool clear);  // dessine le bureau ; screens : écrans (x, y, w, h), le principal d'abord  ; seen : parties pas cachées par une fenêtre ; still : image gardée figée, sans paroles
 int desktopFps();  // images par seconde voulues pour le bureau
 bool gamePause();  // figer le bureau pendant un jeu en plein écran ?
 struct Overlay { bool show = false, draw = false; int pos = 0, waitMs = 1000; float scale = 1; };  // pos : 0 à 5, haut puis bas, gauche / centre / droite
