@@ -1,16 +1,19 @@
 // glass-engine : bibliothèque Spotify (via librespot, ta session) + paroles, pour Glass (C++).
 // + jeton et Web API (app développeur de l utilisateur) pour le lecteur web Spotify intégré à Glass.
 // Protocole : une ligne JSON par message. stdin = commandes {"cmd":..}, stdout = événements {"ev":..}.
-use std::{path::PathBuf, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc}, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, future::Future, path::PathBuf, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc}, time::{Duration, Instant}};
 
 use futures::{stream, StreamExt};
 use http::{header::{ACCEPT, CONTENT_TYPE}, HeaderMap, HeaderValue, Method};
 use librespot_core::{
-    authentication::Credentials, cache::Cache, config::SessionConfig, session::Session, SpotifyUri,
+    authentication::Credentials, cache::Cache, config::SessionConfig, error::ErrorKind, session::Session, Error, SpotifyUri,
 };
 use librespot_metadata::{image::ImageSize, Album, Lyrics, Metadata, Playlist, Track};
 use librespot_oauth::{OAuthClientBuilder, OAuthToken};
-use librespot_protocol::playlist4_external::SelectedListContent;
+use librespot_protocol::{
+    extended_metadata::{BatchedEntityRequest, BatchedExtensionResponse, EntityRequest, ExtensionQuery}, extension_kind::ExtensionKind,
+    playlist4_external::SelectedListContent,
+};
 use protobuf::Message;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -42,13 +45,44 @@ fn image_url(covers: &[librespot_metadata::image::Image]) -> String {
         .unwrap_or_default()
 }
 
-async fn track_json(s: &Session, uri: &SpotifyUri) -> Option<Value> {
-    let t = Track::get(s, uri).await.ok()?;
-    let artists: Vec<&str> = t.artists.iter().map(|a| a.name.as_str()).collect();
-    Some(json!({
-        "uri": uri.to_uri(), "title": t.name, "artist": artists.join(", "),
-        "album": t.album.name, "ms": t.duration, "image": image_url(&t.album.covers),
-    }))
+// librespot refuse net au-delà de ~300 demandes en 30 s (et Spotify aussi, parfois) : on attend son tour au lieu de perdre des chansons.
+async fn patient<T, F: Future<Output = Result<T, Error>>>(ask: impl Fn() -> F) -> Result<T, Error> {
+    for _ in 0..15 {
+        match ask().await {
+            Err(e) if e.kind == ErrorKind::ResourceExhausted => tokio::time::sleep(Duration::from_secs(2)).await,
+            r => return r,
+        }
+    }
+    ask().await
+}
+
+const BATCH: usize = 100;  // chansons par demande : une par une, une grosse liste dépassait la limite et sortait coupée, ou vide
+async fn songs(s: &Session, ids: &[SpotifyUri]) -> Result<Vec<Value>, Error> {
+    let uris: HashSet<String> = ids.iter().map(|u| u.to_uri()).collect();
+    let req = BatchedEntityRequest {
+        entity_request: uris.into_iter().map(|entity_uri| EntityRequest {
+            entity_uri, query: vec![ExtensionQuery { extension_kind: ExtensionKind::TRACK_V4.into(), ..Default::default() }], ..Default::default()
+        }).collect(),
+        ..Default::default()
+    };
+    Ok(in_order(ids, patient(|| s.spclient().get_extended_metadata(req.clone())).await?))
+}
+
+// La réponse arrive dans le désordre ; une chanson retirée de Spotify n'y est pas.
+fn in_order(ids: &[SpotifyUri], res: BatchedExtensionResponse) -> Vec<Value> {
+    let found: HashMap<String, Track> = res.extended_metadata.into_iter().flat_map(|a| a.extension_data).filter_map(|d| {
+        let msg = <Track as Metadata>::Message::parse_from_bytes(&d.extension_data.as_ref()?.value).ok()?;
+        Some((d.entity_uri, Track::try_from(&msg).ok()?))
+    }).collect();
+    ids.iter().filter_map(|id| {
+        let uri = id.to_uri();
+        let t = found.get(&uri)?;
+        let artists: Vec<&str> = t.artists.iter().map(|a| a.name.as_str()).collect();
+        Some(json!({
+            "uri": uri, "title": t.name, "artist": artists.join(", "),
+            "album": t.album.name, "ms": t.duration, "image": image_url(&t.album.covers),
+        }))
+    }).collect()
 }
 
 // Mini protobuf pour collection2v2 (non compilé dans librespot-protocol).
@@ -107,7 +141,7 @@ async fn collection(s: &Session) -> Result<Vec<SpotifyUri>, String> {
         if !token.is_empty() { pb_str(&mut body, 3, &token); }
         body.push(4 << 3);
         pb_varint(&mut body, 300);
-        let res = s.spclient().request(&Method::POST, "/collection/v2/paging", Some(headers.clone()), Some(&body)).await.map_err(|e| e.to_string())?;
+        let res = patient(|| s.spclient().request(&Method::POST, "/collection/v2/paging", Some(headers.clone()), Some(&body))).await.map_err(|e| e.to_string())?;
         token.clear();
         for (f, v) in pb_fields(&res) {  // PageResponse { items=1 (uri=1, is_removed=3), next_page_token=2 }
             match (f, v) {
@@ -137,19 +171,25 @@ async fn load_tracks(s: Session, uri: String) {
         let id = SpotifyUri::from_uri(&uri).map_err(|e| e.to_string())?;
         match id {
             SpotifyUri::Album { .. } => {
-                let a = Album::get(&s, &id).await.map_err(|e| e.to_string())?;
+                let a = patient(|| Album::get(&s, &id)).await.map_err(|e| e.to_string())?;
                 Ok((a.name.clone(), a.tracks().cloned().collect()))
             }
             _ => {
-                let p = Playlist::get(&s, &id).await.map_err(|e| e.to_string())?;
+                let p = patient(|| Playlist::get(&s, &id)).await.map_err(|e| e.to_string())?;
                 Ok((p.name().to_string(), p.tracks().filter(|t| matches!(t, SpotifyUri::Track { .. })).cloned().collect()))
             }
         }
     }.await;
     match res {
         Ok((name, ids)) => {
-            let items: Vec<Value> = stream::iter(ids).map(|id| { let s = s.clone(); async move { track_json(&s, &id).await } }).buffered(16)
-                .filter_map(|v| async { v }).collect().await;
+            let asks: Vec<_> = ids.chunks(BATCH).map(|c| songs(&s, c)).collect();
+            let parts: Vec<_> = stream::iter(asks).buffered(4).collect().await;
+            let (mut items, mut failed) = (vec![], None);
+            for p in parts { match p { Ok(v) => items.extend(v), Err(e) => failed = Some(e.to_string()) } }
+            if let Some(e) = failed {  // jamais une liste vide ou coupée sans le dire
+                if items.is_empty() { return emit(json!({"ev": "tracks", "uri": uri, "name": name, "error": e, "items": []})); }
+                emit(json!({"ev": "status", "msg": format!("Some songs of \"{name}\" didn't load: {e}")}));
+            }
             emit(json!({"ev": "tracks", "uri": uri, "name": name, "items": items}));
         }
         Err(e) => emit(json!({"ev": "tracks", "uri": uri, "error": e, "items": []})),
@@ -173,13 +213,13 @@ async fn load_library(s: Session) {
                 let s = s.clone();
                 async move {
                     let id = SpotifyUri::from_uri(&u).ok()?;
-                    let p = Playlist::get(&s, &id).await.ok()?;
+                    let p = patient(|| Playlist::get(&s, &id)).await.ok()?;
                     let mut image = if p.attributes.picture.is_empty() { String::new() } else {
                         format!("https://i.scdn.co/image/{}", p.attributes.picture.iter().map(|b| format!("{b:02x}")).collect::<String>())
                     };
                     if image.is_empty() {  // playlists auto : on prend la pochette du 1er titre
                         if let Some(first) = p.tracks().find(|t| matches!(t, SpotifyUri::Track { .. })) {
-                            if let Some(t) = track_json(&s, first).await { image = t["image"].as_str().unwrap_or("").into(); }
+                            if let Some(t) = songs(&s, std::slice::from_ref(first)).await.ok().and_then(|v| v.into_iter().next()) { image = t["image"].as_str().unwrap_or("").into(); }
                         }
                     }
                     Some(json!({"uri": u, "name": p.name(), "image": image, "edit": p.capabilities.can_edit_items}))
@@ -192,7 +232,7 @@ async fn load_library(s: Session) {
     let albums: Vec<Value> = stream::iter(albums).map(|id| {
         let s = s.clone();
         async move {
-            let a = Album::get(&s, &id).await.ok()?;
+            let a = patient(|| Album::get(&s, &id)).await.ok()?;
             Some(json!({"uri": id.to_uri(), "name": a.name, "image": image_url(&a.covers)}))
         }
     }).buffered(8).filter_map(|v| async { v }).collect().await;
@@ -395,6 +435,34 @@ impl Web {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn songs_keep_the_order_of_the_list() {
+        use librespot_protocol::{entity_extension_data::EntityExtensionData, extended_metadata::EntityExtensionDataArray, metadata};
+        let id = |n: u8| SpotifyUri::from_uri(&format!("spotify:track:{n:022}")).unwrap();
+        let data = |n: u8| {
+            let mut t = metadata::Track::new();
+            t.set_gid(vec![n; 16]);
+            t.set_name(format!("song {n}"));
+            t.album = Some(metadata::Album { gid: Some(vec![1; 16]), ..Default::default() }).into();
+            let mut d = EntityExtensionData { entity_uri: id(n).to_uri(), ..Default::default() };
+            d.extension_data.mut_or_insert_default().value = t.write_to_bytes().unwrap();
+            d
+        };
+        let res = BatchedExtensionResponse { extended_metadata: vec![EntityExtensionDataArray { extension_data: vec![data(3), data(1)], ..Default::default() }], ..Default::default() };
+        let names: Vec<_> = in_order(&[id(1), id(2), id(3), id(1)], res).iter().map(|v| v["title"].as_str().unwrap().to_string()).collect();
+        assert_eq!(names, ["song 1", "song 3", "song 1"]);  // 2 : retirée de Spotify ; 1 : deux fois dans la liste
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_request_waits_for_its_turn() {
+        let n = AtomicU32::new(0);
+        let r = patient(|| async { if n.fetch_add(1, Relaxed) < 3 { Err(Error::resource_exhausted("limit")) } else { Ok(7) } }).await;
+        assert_eq!((r.unwrap(), n.load(Relaxed)), (7, 4));
+        let n = AtomicU32::new(0);
+        assert!(patient(|| async { n.fetch_add(1, Relaxed); Err::<(), _>(Error::not_found("gone")) }).await.is_err());
+        assert_eq!(n.load(Relaxed), 1);  // une vraie erreur n'attend pas
+    }
 
     // Faux Spotify : note l'heure de chaque demande ; « limité » répond 429 (Retry-After: 1) la première fois.
     async fn fake(limited: bool) -> (Web, Arc<std::sync::Mutex<Vec<Instant>>>) {
