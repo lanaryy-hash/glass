@@ -18,7 +18,7 @@ Installed copies update themselves: an **Update available** button appears in th
 
 | Source | Sound |
 | --- | --- |
-| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). With **Spotify Free**, sign in once (Settings > Accounts): Glass plays through Spotify's own web player, hidden (Spotify's ads play as usual); until then the sound comes from YouTube. Connect once in Settings > Accounts: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
+| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). With **Spotify Free**, tick *Spotify Free: use Spotify's web player* in Settings > Accounts and sign in once (no Client ID needed): Glass plays through Spotify's own web player, hidden (Spotify's ads play as usual); until then the sound comes from YouTube. Connect once in Settings > Accounts: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
 | Apple Music | The official music.apple.com player, hidden inside Glass (subscription needed for full songs). Without an account, paste a playlist or album link: the sound then comes from YouTube. |
 | SoundCloud | Directly from SoundCloud (no account; Go+ tracks only give the 30 s preview). |
 | YouTube / YouTube Music | Playlists, videos, albums and channels, through [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed automatically). |

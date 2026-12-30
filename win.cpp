@@ -196,17 +196,31 @@ static std::wstring quoteArg(const std::wstring& a) {  // règles de CommandLine
     return q + L"\"";
 }
 
-bool plat::run(const std::vector<std::string>& args, int timeoutMs) {
+bool plat::run(const std::vector<std::string>& args, int timeoutMs, std::string* out) {
     std::wstring cmd;
     for (auto& a : args) cmd += (cmd.empty() ? L"" : L" ") + quoteArg(widen(a));
     STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi)) return false;
+    HANDLE rd = nullptr, wr = nullptr;
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    if (out && CreatePipe(&rd, &wr, &sa, 1 << 20)) {
+        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+        si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = wr;
+    }
+    BOOL started = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, wr != nullptr, CREATE_NO_WINDOW | CREATE_SUSPENDED | BELOW_NORMAL_PRIORITY_CLASS, nullptr, nullptr, &si, &pi);
+    if (!started && out) *out = "ERROR: can't start (" + std::to_string(GetLastError()) + ")";
+    if (wr) CloseHandle(wr);
+    if (!started) { if (rd) CloseHandle(rd); return false; }
     AssignProcessToJobObject(g_job, pi.hProcess);
     ResumeThread(pi.hThread);
     bool ok = WaitForSingleObject(pi.hProcess, timeoutMs) == WAIT_OBJECT_0;
     if (!ok) TerminateProcess(pi.hProcess, 1);
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if (rd) {  // seulement ce qui est déjà écrit : jamais d'attente ici
+        DWORD n = 0;
+        if (PeekNamedPipe(rd, nullptr, 0, nullptr, &n, nullptr) && n) { out->resize(n); if (!ReadFile(rd, out->data(), n, &n, nullptr)) n = 0; out->resize(n); }
+        CloseHandle(rd);
+    }
     return ok && code == 0;
 }
 

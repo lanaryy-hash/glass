@@ -149,6 +149,8 @@ static bool g_sleepEnd = false;
 static float g_volMul = 1;              // minuterie : le son baisse doucement à la fin         // minuterie « à la fin du titre »
 // lecteurs officiels dans des pages web invisibles : Spotify (Web Playback SDK) et Apple Music (music.apple.com)
 static void stopWebView();
+static const char* kSpFree = "Spotify Free: sign in once in Settings > Accounts for the real Spotify sound (YouTube meanwhile)";
+static bool g_spPremium = false;  // sûr : Spotify l'a dit
 static bool g_spFree = false;  // compte Spotify Free : bibliothèque de Spotify, son de YouTube (le lecteur officiel demande Premium)
 static bool g_spAsk = false;  // la page de connexion Spotify attend dans le navigateur
 static bool g_spKnown = false, g_spEdit = true;  // Client ID Spotify déjà enregistré / droit de modifier playlists et likes
@@ -1164,9 +1166,10 @@ static void onEngine(const std::string& line) try {
         if (id == "me:product") {
             std::string prod = d.is_object() ? jstr(d, "product") : "";
             bool was = g_spFree;
-            g_spFree = !prod.empty() && prod != "premium";
+            g_spPremium = prod == "premium";
+            g_spFree = !prod.empty() && !g_spPremium;
             if (g_spFree && !was) {
-                g_status = "Spotify Free: your library comes from Spotify, the sound from YouTube";
+                g_status = kSpFree;
                 if (g_wvStarted) stopWebView();  // le lecteur officiel ne marche qu'avec Premium : on libère sa mémoire
             }
         } else if (id == "artists:" + g_searchSent && d.is_object()) {
@@ -1284,7 +1287,9 @@ static void logout() {  // oublie le compte Spotify et redemande la connexion
 }
 
 // ---------- YouTube : l'audio des titres Spotify / Apple Music (mode Auto ou YouTube) ----------
-static const char* kNoYtdlp = "yt-dlp is installing, try again in a moment";
+static const char* kNoYtdlp = "Installing yt-dlp (for YouTube sound), one moment...";
+static std::atomic<bool> g_ytBusy{false};  // installation en cours
+static void startTrack(const Track& t);
 
 // yt-dlp : Glass installe sa propre copie « décompressée » (démarre ~4x plus vite que la version en un seul fichier)
 // et la renouvelle chaque semaine (YouTube change souvent). La nouvelle copie remplace l'ancienne au lancement suivant.
@@ -1299,14 +1304,27 @@ static fs::path ytdlpPath() {
     return fileExists(own) ? own : plat::findTool("yt-dlp");
 }
 
-static void updateYtdlp() {  // au démarrage
+static void updateYtdlp() {  // au démarrage, et à la 1re chanson s'il manque encore
+    if (g_ytBusy.exchange(true)) return;
     fs::path bin = g_dir / "bin", dir = bin / "yt-dlp", fresh = bin / "yt-dlp.new";
     std::error_code ec;
     if (fileExists(fresh / kYtExe)) { fs::remove_all(dir, ec); fs::rename(fresh, dir, ec); }  // rien ne l'utilise encore
     auto age = fs::file_time_type::clock::now() - fs::last_write_time(dir / kYtExe, ec);
-    if (!ec && age < std::chrono::hours(24 * 7)) return;
+    if (!ec && age < std::chrono::hours(24 * 7)) { g_ytBusy = false; return; }
     std::thread([bin, dir, fresh] {
         std::error_code ec;
+        struct Done {  // quelle que soit l'issue : la chanson qui attendait démarre, ou on dit pourquoi
+            ~Done() {
+                g_ytBusy = false;
+                std::lock_guard lk(g_mx);
+                if (g_status == kNoYtdlp) {
+                    if (ytdlpPath().empty()) g_status = "Couldn't install yt-dlp (needed for YouTube sound): check the connection or the antivirus, then play a song again";
+                    else if (g_has && g_failed) { Track t = g_cur; startTrack(t); }
+                    else g_status.clear();
+                }
+                wake();
+            }
+        } done;
         fs::path zip = bin / "yt-dlp.zip";
         fs::remove_all(fresh, ec);
         fs::create_directories(fresh, ec);
@@ -1320,14 +1338,13 @@ static void updateYtdlp() {  // au démarrage
         if (!ok || !fileExists(fresh / kYtExe)) { fs::remove_all(fresh, ec); return; }
         fs::last_write_time(fresh / kYtExe, fs::file_time_type::clock::now(), ec);  // date de l'installation, pas de la compilation
         if (!fileExists(dir / kYtExe)) { fs::remove_all(dir, ec); fs::rename(fresh, dir, ec); }  // 1re installation : tout de suite
-        wake();
     }).detach();
 }
 
 static fs::path cachePath(const Track& t) { return g_dir / "cache" / upath(t.uri.substr(t.uri.rfind(':') + 1) + ".m4a"); }
 
-// Télécharge l'audio d'un titre dans cache ; renvoie le chemin ou "" si introuvable.
-static fs::path ytDownload(const Track& t) {
+// Télécharge l'audio d'un titre dans cache ; renvoie le chemin ou "" si introuvable (why : la raison, si on la connaît).
+static fs::path ytDownload(const Track& t, std::string* why = nullptr) {
     fs::path path = cachePath(t), base = path, ytdlp = ytdlpPath();
     base.replace_extension();
     for (;;) {  // un seul yt-dlp par titre à la fois (lecture + préchargement)
@@ -1364,11 +1381,24 @@ static fs::path ytDownload(const Track& t) {
 #else
         std::vector<std::string> args = {ustr(ytdlp), "-f", "bestaudio[ext=m4a]"};  // sans ffmpeg : directement en m4a, lu par AVFoundation
 #endif
-        args.insert(args.end(), {"-q", "--no-warnings", "-N", "8", "-o", ustr(base) + ".%(ext)s"});  // -N : morceaux en parallèle (SoundCloud : 28 s -> 2 s)
+        // -N : morceaux en parallèle (SoundCloud : 28 s -> 2 s) ; --no-continue : sinon, après un refus en route, la vidéo suivante est collée au début de la précédente
+        args.insert(args.end(), {"-q", "--no-warnings", "--no-continue", "-N", "8", "-o", ustr(base) + ".%(ext)s"});
         if (filtered) args.insert(args.end(), {"--playlist-items", "1:5", "--match-filter", filter, "--max-downloads", "1"});
         else args.insert(args.end(), {"--playlist-items", "1"});
         args.push_back(q);
-        plat::run(args, 120000);
+        std::string out;
+        auto has = [&](const char* s) { return out.find(s) != std::string::npos; };
+        for (int i = 0; i < 3 && !fileExists(path); i++) {  // YouTube refuse au hasard (« 403 ») : redemander suffit
+            out.clear();
+            plat::run(args, 120000, &out);
+            if (!has("403")) break;
+        }
+        if (fileExists(path)) break;
+        const char* r = has("can't start") ? "yt-dlp can't start on this PC (blocked by the antivirus?)"
+                      : has("not a bot") ? "YouTube is blocking this connection for now (VPN, or too many songs): try again later"
+                      : has("getaddrinfo") || has("timed out") || has("Unable to connect") || has("CERTIFICATE") ? "Can't reach YouTube (connection, VPN or antivirus?)" : nullptr;
+        if (why) *why = r ? r : has("403") ? "YouTube refused this song, try again" : "";
+        if (r) break;  // les autres recherches échoueraient pareil
     }
     std::lock_guard lk(g_mx);
     g_inflight.erase(t.uri);
@@ -2099,6 +2129,7 @@ static void ytPlay(const Track& t) {
     if (ytdlpPath().empty()) {
         g_loading = false; g_failed = true;
         g_status = kNoYtdlp;
+        updateYtdlp();
         return;
     }
     if (!fileExists(cachePath(t)) && g_status.empty()) g_status = "Searching for \"" + t.title + "\"...";
@@ -2112,11 +2143,12 @@ static void ytPlay(const Track& t) {
             std::lock_guard lk(g_mx);
             if (gen != g_gen) return;
         }
-        fs::path path = ytDownload(cur);
+        std::string why;
+        fs::path path = ytDownload(cur, &why);
         {
             std::lock_guard lk(g_mx);
             if (gen != g_gen) return;
-            if (path.empty()) { g_loading = false; g_failed = true; g_status = "Not found on YouTube: " + cur.title; }
+            if (path.empty()) { g_loading = false; g_failed = true; g_status = why.empty() ? "Not found on YouTube: " + cur.title : why; }
             else g_ready = path;
         }
         wake();
@@ -2168,7 +2200,7 @@ static std::vector<Track> g_back;  // titres joués avant celui en cours, le der
 static bool g_backing = false;     // on y retourne : le titre quitté n'y entre pas
 static void spPlay() {  // demande le titre en cours au lecteur Spotify
     g_playAt = 0; g_playSent = now();
-    if (g_spWeb) { swPost({{"cmd", "play"}, {"id", g_cur.uri.substr(g_cur.uri.rfind(':') + 1)}}); return; }
+    if (g_spWeb) { swPost({{"cmd", "play"}, {"id", g_cur.uri.substr(g_cur.uri.rfind(':') + 1)}, {"ms", g_cur.ms}}); return; }
     wvPost({{"cmd", "expect"}, {"uri", g_cur.uri}});
     send({{"cmd", "api"}, {"id", "play:" + std::to_string(g_gen.load())}, {"method", "PUT"}, {"path", "/v1/me/player/play?device_id=" + g_sdkDevice}, {"body", {{"uris", {g_cur.uri}}}}});
 }
@@ -2184,7 +2216,7 @@ static void startTrack(const Track& t) {
     if (t.local) { stopSp(); audioPlay(t.uri); return; }
     bool spotify = t.uri.rfind("spotify:", 0) == 0, apple = t.uri.rfind("apple:song:", 0) == 0;
     bool ready = spotify ? (spWebMode() ? g_swAuth : g_sdkReady) : apple && g_amReady && g_amAuth && !g_amPreview;
-    if (spotify && spWebMode() && !g_swAuth && !g_swHint && g_set.source != 2) { g_swHint = true; g_status = "Spotify Free: sign in once in Settings > Accounts for the real Spotify sound (YouTube meanwhile)"; }
+    if (spotify && spWebMode() && !g_swAuth && !g_swHint && g_set.source != 2) { g_swHint = true; g_status = kSpFree; }
     if ((spotify || apple) && g_set.source != 2 && ready) {  // lecteur officiel : la vraie version (abonnement)
         plat::audioPause();
         bool web = spotify && spWebMode();
@@ -2436,6 +2468,9 @@ static void step(int d) {
 }
 
 static void onTrackEnd() {
+    static int unheard = 0;  // titres « finis » sans avoir été entendus, de suite : quelque chose ne va pas, on ne vide pas toute la liste
+    unheard = g_listenMs < 3000 && durMs() > 15000 ? unheard + 1 : 0;
+    if (unheard >= 3) { unheard = 0; pausePlayback(); g_failed = true; g_status = "3 songs in a row ended without playing: stopped (another source: Settings > Sound)"; return; }
     if (g_sleepEnd) { g_sleepEnd = false; pausePlayback(); g_status = "Sleep timer: playback stopped"; return; }
     step(g_repeat ? 0 : 1);
 }
@@ -2770,7 +2805,10 @@ static void onPlayer(const json& j) {  // messages de la page Spotify (g_mx tenu
     if (t == "token") send({{"cmd", "token"}});
     else if (t == "ready") { g_sdkDevice = jstr(j, "id"); g_sdkReady = true; setVolume(); webEq(); }
     else if (t == "notready") g_sdkReady = false;
-    else if (t == "error") g_status = "Spotify player: " + jstr(j, "msg");
+    else if (t == "error") {
+        g_status = "Spotify player: " + jstr(j, "msg");
+        if (jstr(j, "msg").rfind("account_error", 0) == 0 && !g_spPremium) { g_spFree = true; g_status = kSpFree; }  // Spotify ne dit plus toujours le type de compte : son lecteur, lui, refuse les comptes Free
+    }
     else if (t == "ended" && mine) { if (g_repeat && posMs() < g_spDur - 5000) step(1); else g_spEnded = true; }  // quitté bien avant la fin : « suivant » appuyé dans Discord
     else if (t == "modes" && mine) {
         bool rep = j.value("rep", false), shuf = j.value("shuf", false), first = j.value("first", false);
@@ -2844,7 +2882,7 @@ static const char* kSpWebJs = R"JS((() => {
     addEventListener: (_, f) => { window.glassIn = d => f({data: d}); }
   };
   const post = m => wv.postMessage(m);
-  let media = null, vol = 1, expect = '', started = false, auth = null, tries = 0;
+  let media = null, vol = 1, expect = '', want = 0, started = false, from = 0, heard = 0, clicked = Infinity, odd = 0, auth = null, tries = 0;
   const op = HTMLMediaElement.prototype.play;  // l'élément audio de Spotify : position, durée, volume
   HTMLMediaElement.prototype.play = function () { media = this; try { this.volume = vol; } catch (e) {} return op.apply(this, arguments); };
   const $ = s => document.querySelector(s);
@@ -2865,15 +2903,21 @@ static const char* kSpWebJs = R"JS((() => {
   const playing = () => media && !media.paused;
   const ppBtn = () => $('[data-testid="control-button-playpause"]');
   const play = async id => {
-    expect = id; started = false;
+    expect = id; started = false; heard = odd = 0; clicked = Infinity;
     if (location.pathname !== '/track/' + id) { history.pushState({}, '', '/track/' + id); dispatchEvent(new PopStateEvent('popstate', {state: {}})); }
     let btn = null;
     for (let t = 0; t < 12000 && !btn; t += 200) { await sleep(200); if (location.pathname === '/track/' + id) btn = $('[data-testid="action-bar-row"] [data-testid="play-button"]'); }
-    if (!btn) { post({t: 'error', cmd: 'play', msg: 'the song page did not load'}); return; }
+    if (expect !== id) return;  // un autre titre a été demandé entre-temps
+    if (!btn) return giveUp('the song page did not load');
     await sleep(500);
     if (expect !== id) return;
+    clicked = performance.now();
     if (nowId() === id && playing()) return;
     btn.click();
+  };
+  const giveUp = msg => {  // cette chanson ne se lance pas ici : Glass la joue autrement, au lieu de passer à la suivante
+    expect = ''; const b = ppBtn(); if (b && playing()) b.click();
+    post({t: 'error', cmd: 'play', msg});
   };
   const seek = ms => {
     const inp = $('[data-testid="playback-progressbar"] input[type="range"]');
@@ -2888,9 +2932,9 @@ static const char* kSpWebJs = R"JS((() => {
     const m = e.data;
     if (!m) return;
     try {
-      if (m.cmd === 'play') { tries = 0; await play(m.id); }
+      if (m.cmd === 'play') { tries = 0; want = (m.ms || 0) / 1000; await play(m.id); }
       else if (m.cmd === 'toggle') { const b = ppBtn(); if (b) b.click(); else if (media) media.paused ? media.play() : media.pause(); }
-      else if (m.cmd === 'pause' || m.cmd === 'stop') { if (m.cmd === 'stop') expect = ''; if (playing()) { const b = ppBtn(); if (b) b.click(); else media.pause(); } }
+      else if (m.cmd === 'pause' || m.cmd === 'stop') { clicked = Infinity; if (m.cmd === 'stop') expect = ''; if (playing()) { const b = ppBtn(); if (b) b.click(); else media.pause(); } }
       else if (m.cmd === 'seek') seek(m.ms);
       else if (m.cmd === 'volume') { vol = m.v; if (media) media.volume = vol; }
     } catch (err) { post({t: 'error', cmd: m.cmd, msg: String((err && err.message) || err)}); }
@@ -2902,17 +2946,23 @@ static const char* kSpWebJs = R"JS((() => {
     if ((out || inside) && ok !== auth) { auth = ok; post({t: 'auth', ok}); }
     if (media && Math.abs(media.volume - vol) > 0.01) try { media.volume = vol; } catch (e) {}
     if (!expect) return;
-    const cur = nowId();
-    if (cur === expect && media) {
-      started = true;
-      const dur = isFinite(media.duration) ? media.duration : 0;
-      post({t: 'state', paused: media.paused, pos: media.currentTime * 1000, dur: dur * 1000});
-      if (dur > 0 && media.currentTime >= dur - 0.7) { expect = ''; post({t: 'ended'}); }
-    } else if (playing() && !cur) post({t: 'ad'});  // une pub joue : on attend
+    const cur = nowId(), dur = media && isFinite(media.duration) ? media.duration : 0, pos = media ? media.currentTime : 0, since = performance.now() - clicked;
+    // Le site affiche le nouveau titre AVANT de changer le son : l'ancien, resté sur sa fin, ferait croire que le nouveau est déjà fini (et tout serait sauté).
+    // Une pub peut aussi passer sous le nom de la chanson : elle n'a pas sa durée.
+    const ours = cur === expect && dur > 0 && (!want || Math.abs(dur - want) < 10);
+    if (ours && !started && since > 0 && pos < dur - 2) { started = true; from = pos; }
+    if (ours && started) {
+      odd = 0; from = Math.min(from, pos); heard = pos - from;  // vraiment avancé : la position peut encore être celle de l'ancien son
+      post({t: 'state', paused: media.paused, pos: pos * 1000, dur: dur * 1000});
+      if (pos >= dur - 0.7) { expect = ''; post({t: 'ended'}); }
+    } else if (playing() && (!cur || (cur === expect && !ours && ++odd > 3))) { if (since > 0) clicked = performance.now(); post({t: 'ad'}); }  // une pub joue : on attend
     else if (started && cur && cur !== expect) {  // Spotify est passé au titre suivant tout seul : le nôtre est fini
+      if (heard < 5 && want > 15) return giveUp('Spotify played another song');
       expect = ''; const b = ppBtn(); if (b && playing()) b.click();
       post({t: 'ended'});
-    } else if (!started && cur && cur !== expect && playing() && tries < 2) { tries++; play(expect); }  // mauvais titre lancé : on réessaie
+    } else if (!started && since > 4000 && cur && cur !== expect && playing()) {  // mauvais titre lancé : on réessaie
+      if (tries++ < 2) play(expect); else giveUp('Spotify played another song');
+    } else if (!started && since > 15000) giveUp('the song did not start');
   }, 500);
 })();)JS";
 
@@ -6963,10 +7013,10 @@ static void settingsView() {
             }
             webSetup();
         }
-        if (g_webOk && !g_spFree) {
-            label("Use the Spotify web player");
+        if ((g_webOk || g_spReady) && !g_spFree && g_set.source != 2) {
+            label("Spotify Free: use Spotify's web player");
             changed |= ImGui::Checkbox("##spweb", &g_set.spWeb);
-            hint("the way Spotify Free plays; for testing");
+            hint("real Spotify sound without Premium (with Spotify's ads): tick it, then sign in once below");
         }
         if (spWebMode()) {  // Spotify Free : le vrai son passe par le lecteur web de Spotify (connexion une fois)
             label("Spotify Free player");
@@ -9768,7 +9818,10 @@ bool app::tick() {
         std::lock_guard lk(g_mx);
         uploadTextures();
         if (!g_ready.empty()) { audioPlay(ustr(g_ready)); g_ready.clear(); g_status.clear(); }
-        if (!g_sp && g_has && !g_loading && !g_failed && plat::audioFailed()) { g_failed = true; g_status = "Can't play this song"; }
+        if (!g_sp && g_has && !g_loading && !g_failed && plat::audioFailed()) {
+            g_failed = true; g_status = "Can't play this song";
+            if (std::error_code ec; !g_cur.local) { fs::remove(cachePath(g_cur), ec); g_status += ", play it again to download it again"; }  // fichier abîmé : pas gardé
+        }
         { static double last = now(); double n = now(); if (isPlaying()) g_listenMs += (n - last) * 1000; last = n; }  // temps écouté (Stats)
         crossfade();
         if (!g_sp && g_has && !g_loading && !g_failed && plat::audioEnded()) onTrackEnd();
@@ -9785,7 +9838,7 @@ bool app::tick() {
         if (g_wvStarted && spWebMode()) stopWebView();  // lecteur officiel seulement s'il sert
         if (g_wvStarted && g_set.source == 2) stopWebView();
         if (g_set.apple && !g_amStarted) startApple();
-        bool wantSw = spWebMode() && g_webOk && g_set.source != 2;  // Spotify Free : le lecteur web caché
+        bool wantSw = spWebMode() && (g_webOk || g_spReady || g_swStarted) && g_set.source != 2;  // Spotify Free : le lecteur web caché
         if (wantSw && !g_swStarted) {
             g_swStarted = true;
             plat::webStart(3, "", "https://open.spotify.com/", kSpWebJs, g_set.vol * g_set.vol);

@@ -25,7 +25,7 @@ std::string httpPost(const std::string& url, const std::string& body, const std:
 void httpStream(const std::string& url, const std::function<bool(const std::string&)>& onLine);    // flux ligne par ligne ; s'arrête si onLine renvoie false ou si la connexion se coupe
 bool download(const std::string& url, const fs::path& to, const std::function<void(int)>& progress);  // progress : %
 fs::path findTool(const char* name);  // yt-dlp, ffmpeg, whisper-cli... ; vide si introuvable
-bool run(const std::vector<std::string>& args, int timeoutMs);  // caché, priorité basse ; true si code 0
+bool run(const std::vector<std::string>& args, int timeoutMs, std::string* out = nullptr);  // caché, priorité basse ; true si code 0 ; out : ce que le programme a écrit (quelques lignes)
 bool toWav(const fs::path& in, const fs::path& out);  // son -> WAV 16 kHz mono (pour l'IA des paroles), avec le décodeur du système
 bool engineStart(const fs::path& exe, std::function<void(const std::string&)> onLine, std::function<void()> onExit);
 void engineSend(const std::string& line);

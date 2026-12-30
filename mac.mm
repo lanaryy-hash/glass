@@ -177,9 +177,16 @@ bool plat::toWav(const fs::path& in, const fs::path& out) {
     return plat::run({"/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", in.string(), out.string()}, 120000);
 }
 
-bool plat::run(const std::vector<std::string>& args, int timeoutMs) {
-    pid_t pid = spawn(args, -1, -1);
-    if (pid <= 0) return false;
+bool plat::run(const std::vector<std::string>& args, int timeoutMs, std::string* out) {
+    int fd[2] = {-1, -1};
+    if (out && pipe(fd)) fd[0] = fd[1] = -1;
+    pid_t pid = spawn(args, -1, fd[1]);
+    if (fd[1] >= 0) { ::close(fd[1]); fcntl(fd[0], F_SETFL, O_NONBLOCK); }
+    struct Read {  // à la sortie : seulement ce qui est déjà écrit, jamais d'attente
+        int fd; std::string* out;
+        ~Read() { if (fd < 0) return; char c[4096]; ssize_t n; while ((n = read(fd, c, sizeof c)) > 0) out->append(c, n); ::close(fd); }
+    } readEnd{fd[0], out};
+    if (pid <= 0) { if (out) *out = "ERROR: can't start"; return false; }
     auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     int status = 0;
     for (;;) {
