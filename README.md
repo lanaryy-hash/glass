@@ -43,6 +43,7 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **For you** — on Home, a new playlist every day: songs like your top artists of the month that you've never played.
 - **Visualizer backgrounds** — Settings > Background > *Visualizer*: circles, waves or particles dancing to the music (to the real sound on Windows).
 - **Desktop stats** (Windows) — a card on your desktop with your minutes listened today, top artist of the day and listening streak.
+- **Desktop lyrics** (Windows) — the line being sung, big on your wallpaper, with the next one below.
 - **Listen together** — start a session (Settings > Playback) and give your code: a friend's Glass plays the same song at the same moment (through the free ntfy.sh relay).
 - **Duplicates** — a button on each playlist shows the songs that are in it twice; one click keeps one of each in your own playlists.
 - **Global shortcuts** (Windows) — your own key combos for play/pause, next, previous, like and the mini player, even when Glass is in the background.

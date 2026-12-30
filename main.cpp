@@ -68,6 +68,7 @@ struct Settings {
     bool spWeb = false;                          // Spotify : lecteur web caché même avec Premium (comme un compte Free)
     std::string lyricsTr;                        // traduction des paroles : code de langue ("" = aucune)
     bool deskStats = false;                      // carte de stats du jour sur le bureau Windows
+    bool deskLyrics = false;                     // paroles en direct sur le bureau Windows
     bool deskBg = false;                         // fond ASCII animé sur le bureau Windows
     std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
     int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
@@ -237,7 +238,7 @@ static void saveSettings() {
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
-              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
+              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"discordSp", s.discordSp}, {"discordBtn", s.discordBtn}, {"discordLyrics", s.discordLyrics}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify}, {"notifyRel", s.notifyRel}, {"vinyl", s.vinyl}, {"dayNight", s.dayNight}, {"dayAt", s.dayAt}, {"nightAt", s.nightAt}, {"themeSlot", s.themeSlot}, {"dayTheme", s.dayTheme}, {"nightTheme", s.nightTheme},
@@ -257,7 +258,7 @@ static void loadSettings() {
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
-    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
+    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
     get("notify", s.notify); get("notifyRel", s.notifyRel); get("discordSp", s.discordSp); get("discordBtn", s.discordBtn); get("discordLyrics", s.discordLyrics); get("vinyl", s.vinyl); get("dayNight", s.dayNight); get("dayAt", s.dayAt); get("nightAt", s.nightAt); get("themeSlot", s.themeSlot); get("dayTheme", s.dayTheme); get("nightTheme", s.nightTheme);
@@ -1832,13 +1833,7 @@ static void listenLyrics(const Track& t, std::vector<LyricLine> ref, bool ai, bo
         fs::path audio = t.local ? upath(t.uri) : ytDownload(t);  // le son des lecteurs officiels est protégé : on prend la copie YouTube
         if (audio.empty()) return fail("Lyrics: audio not found", false);
         fs::path wav = g_dir / "lyrics" / "tmp.wav", out = lyricsFile(t, ""), js = lyricsFile(t, ".json"), lrc = lyricsFile(t, ".lrc");
-#ifdef _WIN32
-        if (!plat::run({"ffmpeg.exe", "-loglevel", "error", "-y", "-i", ustr(audio), "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", ustr(wav)}, 120000))
-            return fail("Lyrics: ffmpeg not found (winget install ffmpeg)", false);
-#else
-        if (!plat::run({"/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", ustr(audio), ustr(wav)}, 120000))
-            return fail("Lyrics: couldn't convert the audio", false);
-#endif
+        if (!plat::toWav(audio, wav)) { fs::remove(wav, ec); return fail("Lyrics: couldn't read this song's audio", false); }
         auto bytes = fs::file_size(wav, ec);
         double wavMs = ec || bytes < 44 ? 0 : (bytes - 44) / 32.0;  // 16 kHz, 16 bits, mono
         if (t.ms > 0 && wavMs > 0 && std::fabs(t.ms / wavMs - 1) > 0.25) {  // autre morceau (remix, version longue...) : rien de fiable
@@ -5087,7 +5082,8 @@ static std::string hkText(int mods, int key) {
     std::string t = std::string(mods & 1 ? "Ctrl+" : "") + (mods & 2 ? "Shift+" : "") + (mods & 4 ? "Alt+" : "") + (mods & 8 ? "Win+" : "");
     return t + ImGui::GetKeyName((ImGuiKey)key);
 }
-static void applyDesk() { plat::setDesktopBg(g_set.deskBg || g_set.deskStats); }  // fond animé et/ou carte de stats sur le bureau
+static bool deskOn() { return g_set.deskBg || g_set.deskStats || g_set.deskLyrics; }  // fond animé, carte de stats et/ou paroles sur le bureau
+static void applyDesk() { plat::setDesktopBg(deskOn()); }
 static void applyHotkeys() {
     if (plat::setHotkeys(g_set.hk.data(), 5)) g_status = "A shortcut is already used by another app: pick another one";
 }
@@ -6019,6 +6015,9 @@ static void settingsView() {
     label("Stats on the desktop");
     if (ImGui::Checkbox("##dstat", &g_set.deskStats)) { applyDesk(); changed = true; }
     ImGui::SameLine(); ImGui::TextDisabled("(a card on your desktop: minutes listened today, top artist, streak)");
+    label("Lyrics on the desktop");
+    if (ImGui::Checkbox("##dlyr", &g_set.deskLyrics)) { applyDesk(); changed = true; }
+    ImGui::SameLine(); ImGui::TextDisabled("(the line being sung, big on your wallpaper, behind the icons; needs synced lyrics)");
 #endif
     if (g_set.bg >= 40) {  // visualiseur
         label("Visualizer style");
@@ -8306,7 +8305,7 @@ static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx te
         add(0, l.name, "", isAlbum(l.uri) ? "Album" : "Playlist", "", [&](Hit& h) { h.image = l.image; h.uri = l.uri; h.go = [u = l.uri] { g_view = u; g_lyricsOpen = false; }; });
     if (words.empty()) return;  // rien de tapé : les actions et tes listes
     static const struct { const char *name, *more; } secs[] = {
-        {"Themes", "gallery import export share day night hour"}, {"Colors and glass", "accent color tint background wallpaper ascii particles neon blur corners logo font desktop"},
+        {"Themes", "gallery import export share day night hour"}, {"Colors and glass", "accent color tint background wallpaper lyrics on desktop ascii particles neon blur corners logo font desktop"},
         {"Display", "text size vinyl record lyrics animation album density translation"}, {"Playback", "crossfade radio speed source sleep listen together discord spotify free download cache"},
         {"Equalizer", "bass treble sound"}, {"Window and system", "notification startup tray update version backup restore memory top"},
         {"Apple Music", "account sign in"}, {"SoundCloud", "account sign in"}, {"Spotify account", "sign in log out"}, {"Shortcuts", "keyboard keys"}};
@@ -9015,7 +9014,7 @@ void app::initUI() {
     makeGlowTexture();
     plat::setMediaKeys(g_set.mediaKeys);
     applyHotkeys();
-    if (g_set.deskBg || g_set.deskStats) applyDesk();
+    if (deskOn()) applyDesk();
     setTopmost();
     if (!g_set.logo.empty()) applyLogo();
     {  // période d'Halloween (15 oct. - 1er nov.) : le thème se met tout seul, une fois par an (on peut en changer)
@@ -9209,11 +9208,67 @@ static void deskWidget(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : carte « aujo
     }
 }
 
-int app::desktopFps() { std::lock_guard lk(g_mx); return g_set.deskBg ? 30 : 1; }
+static bool deskLyrReady() { return g_has && g_lyrKey == g_cur.uri && g_lyrState == 2 && g_lyrSynced && !g_lyr.empty(); }
 
-void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens) {
+static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chantée en grand (karaoké) et la suivante, en bas de l'écran principal
+    if (!g_has) return;
+    ensureLyrics(g_cur, false);
+    if (!deskLyrReady()) return;
+    auto off = g_lyrOff.find(g_cur.uri);
+    double pos = posMs() + (off == g_lyrOff.end() ? 0 : off->second) + 120;
+    int n = (int)g_lyr.size(), cur = -1;
+    while (cur + 1 < n && g_lyr[cur + 1].t <= pos) cur++;
+    float age = cur >= 0 ? (float)(pos - g_lyr[cur].t) : 1e6f;
+    if (cur == n - 1 && age > 8000) return;  // paroles finies
+    float s = std::max(1.f, std::min(m.z, m.w) / 1080.f), cx = m.x + m.z * 0.5f, maxW = m.z * 0.62f, y = m.y + m.w * 0.76f;  // y : bas de la phrase chantée
+    float k = g_set.animations ? std::clamp(age / 350, 0.f, 1.f) : 1, on = isPlaying() ? 1.f : 0.5f;
+    k = 1 - (1 - k) * (1 - k) * (1 - k);
+    auto text = [&](int i) { return i < 0 || i >= n ? std::string() : g_lyr[i].w.find_first_not_of(' ') == std::string::npos ? std::string(u8"♪") : g_lyr[i].w; };
+    // un bloc de texte centré, coupé en plusieurs lignes si besoin ; fill : part déjà chantée ; up : y = le bas du bloc
+    auto block = [&](const std::string& t, ImFont* f, float size, float y, bool up, float alpha, float fill) {
+        if (t.empty() || alpha <= 0.01f) return;
+        std::vector<std::pair<std::string, float>> rows;
+        float total = 0;
+        for (const char *p = t.c_str(), *e = p + t.size(); p < e;) {
+            const char* q = std::max(p + 1, f->CalcWordWrapPosition(size, p, e, maxW));
+            std::string r(p, q);
+            float w = f->CalcTextSizeA(size, FLT_MAX, 0, r.c_str()).x;
+            rows.push_back({r, w}); total += w;
+            for (p = q; p < e && *p == ' ';) p++;
+        }
+        auto ink = [&](int c, float a) { return IM_COL32(c, c, c, (int)(255 * std::clamp(a * alpha * on, 0.f, 1.f))); };
+        float lh = size * 1.22f, sung = total * fill;
+        if (up) y -= lh * rows.size();
+        for (auto& [r, w] : rows) {
+            ImVec2 p{cx - w * 0.5f, y};
+            for (ImVec2 d : {ImVec2{0, 3}, ImVec2{2, 1}, ImVec2{-2, 1}}) dl->AddText(f, size, p + d * s, ink(0, 0.35f), r.c_str());  // ombre : lisible sur toutes les images
+            dl->AddText(f, size, p, ink(255, 0.5f), r.c_str());
+            if (sung > 0) {
+                dl->PushClipRect(p, p + ImVec2{std::min(sung, w), lh}, true);
+                dl->AddText(f, size, p, ink(255, 1), r.c_str());
+                dl->PopClipRect();
+            }
+            sung -= w; y += lh;
+        }
+    };
+    if (g_glowTex) dl->AddImage(g_glowTex, {cx - maxW * 0.65f, y - 170 * s}, {cx + maxW * 0.65f, y + 110 * s}, {0, 0}, {1, 1}, IM_COL32(0, 0, 0, (int)(140 * on)));  // halo sombre derrière
+    float fill = 0;
+    if (cur >= 0) fill = std::clamp(age / std::clamp((float)((cur + 1 < n ? g_lyr[cur + 1].t : g_lyr[cur].t + 4000) - g_lyr[cur].t), 1.f, 8000.f), 0.f, 1.f);
+    block(text(cur - 1), g_bold, 46 * s, y - 30 * s * k, true, 1 - k, 1);          // l'ancienne monte et s'efface
+    block(text(cur), g_bold, 46 * s, y + 30 * s * (1 - k), true, k, fill);          // la nouvelle arrive d'en dessous
+    block(text(cur + 1), ImGui::GetFont(), 25 * s, y + 12 * s + 16 * s * (1 - k), false, k * 0.9f, 0);
+}
+
+int app::desktopFps() { std::lock_guard lk(g_mx); return g_set.deskBg || (g_set.deskLyrics && isPlaying() && deskLyrReady()) ? 30 : 1; }
+
+void app::desktopFrame(ImDrawList* dl, ImVec2, const std::vector<ImVec4>& screens) {
     std::lock_guard lk(g_mx);
-    if (g_set.deskBg) artBg(dl, {0, 0}, size, (g_set.bg >= 10 && g_set.bg <= 30) || g_set.bg >= 40 ? g_set.bg : 10, 14 * g_set.asciiSize);  // fond animé (Saturne sinon)
+    if (g_set.deskBg) for (auto& m : screens) {  // fond animé (Saturne sinon), une fois par écran : centré sur chacun
+        ImVec2 p0{m.x, m.y}, p1{m.x + m.z, m.y + m.w};
+        dl->PushClipRect(p0, p1);
+        artBg(dl, p0, p1, (g_set.bg >= 10 && g_set.bg <= 30) || g_set.bg >= 40 ? g_set.bg : 10, 14 * g_set.asciiSize);
+        dl->PopClipRect();
+    }
     else {  // carte seule : l'image du bureau de Windows, remplie sur chaque écran comme le fait Windows
         std::string wall = plat::wallpaper();
         ImTextureID tx = tex(wall, 2560);
@@ -9226,6 +9281,7 @@ void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& s
         }
     }
     if (g_set.deskStats && !screens.empty()) deskWidget(dl, screens[0]);
+    if (g_set.deskLyrics && !screens.empty()) deskLyrics(dl, screens[0]);
 }
 
 bool app::caption(float x, float y, float w, float) {

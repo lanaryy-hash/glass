@@ -16,6 +16,8 @@
 #include <mutex>
 #include <mfapi.h>
 #include <mfmediaengine.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
 #include <mftransform.h>
 #include <mferror.h>
 #include <atomic>
@@ -254,6 +256,39 @@ size_t plat::memMB(bool engine) {
 }
 
 // ---------- son : Media Foundation ----------
+bool plat::toWav(const fs::path& in, const fs::path& out) {  // le décodeur de Windows, celui qui joue déjà nos fichiers : pas besoin de ffmpeg
+    using Microsoft::WRL::ComPtr;
+    static thread_local bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    (void)com;
+    const DWORD st = (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM;
+    ComPtr<IMFSourceReader> rd;
+    ComPtr<IMFMediaType> mt;
+    if (FAILED(MFCreateSourceReaderFromURL(in.c_str(), nullptr, &rd)) || FAILED(MFCreateMediaType(&mt))) return false;
+    mt->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio); mt->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
+    mt->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 16000); mt->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1); mt->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
+    mt->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 2); mt->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 32000);
+    rd->SetStreamSelection((DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
+    if (FAILED(rd->SetStreamSelection(st, TRUE)) || FAILED(rd->SetCurrentMediaType(st, nullptr, mt.Get()))) return false;
+    std::ofstream f(out, std::ios::binary);
+    char head[44] = {};
+    f.write(head, 44);
+    uint32_t total = 0;
+    for (;;) {
+        DWORD flags = 0;
+        ComPtr<IMFSample> smp;
+        if (FAILED(rd->ReadSample(st, 0, nullptr, &flags, nullptr, &smp)) || (flags & MF_SOURCE_READERF_ERROR)) return false;
+        ComPtr<IMFMediaBuffer> buf;
+        BYTE* p; DWORD n;
+        if (smp && SUCCEEDED(smp->ConvertToContiguousBuffer(&buf)) && SUCCEEDED(buf->Lock(&p, nullptr, &n))) { f.write((char*)p, n); total += n; buf->Unlock(); }
+        if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+    }
+    struct { char riff[4]; uint32_t size; char wave[8]; uint32_t fmt; uint16_t pcm, ch; uint32_t hz, bps; uint16_t align, bits; char data[4]; uint32_t n; }
+        h{{'R','I','F','F'}, total + 36, {'W','A','V','E','f','m','t',' '}, 16, 1, 1, 16000, 32000, 2, 16, {'d','a','t','a'}, total};
+    static_assert(sizeof h == 44);
+    f.seekp(0); f.write((char*)&h, 44);
+    return f.good() && total > 0;
+}
+
 void plat::audioPlay(const std::string& path) {
     BSTR src = SysAllocString(widen(path).c_str());
     g_mf->SetSource(src); SysFreeString(src);
@@ -1134,7 +1169,7 @@ static void deskRender() {  // une liste de dessin à part, rendue dans la fenê
     dd.Valid = true; dd.CmdListsCount = 1; dd.CmdLists.push_back(dl);
     dd.TotalVtxCount = dl->VtxBuffer.Size; dd.TotalIdxCount = dl->IdxBuffer.Size;
     dd.DisplayPos = {0, 0}; dd.DisplaySize = size; dd.FramebufferScale = {1, 1};
-    dd.Textures = &ImGui::GetPlatformIO().Textures;
+    dd.Textures = &ImGui::GetIO().Fonts->TexList;  // la liste à jour : celle de GetPlatformIO() ne suit que les images de la fenêtre (lettres absentes quand Glass est réduit)
     const float clear[4] = {0, 0, 0, 1};
     g_ctx->OMSetRenderTargets(1, &g_desk.rtv, nullptr);
     g_ctx->ClearRenderTargetView(g_desk.rtv, clear);

@@ -173,6 +173,10 @@ static pid_t spawn(const std::vector<std::string>& args, int in, int out, bool t
 
 static void reaped(pid_t pid) { std::lock_guard lk(g_pidMx); g_pids.erase(pid); }
 
+bool plat::toWav(const fs::path& in, const fs::path& out) {
+    return plat::run({"/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", in.string(), out.string()}, 120000);
+}
+
 bool plat::run(const std::vector<std::string>& args, int timeoutMs) {
     pid_t pid = spawn(args, -1, -1);
     if (pid <= 0) return false;
