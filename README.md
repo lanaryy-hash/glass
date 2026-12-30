@@ -3,6 +3,8 @@
 A light, very customizable music player for **Windows 10/11** and **macOS 12+**.
 Your Spotify, Apple Music, SoundCloud and YouTube libraries plus your own files, in one place — with 0 % CPU when idle.
 
+**Need help, or have a feature idea?** Join the Discord: [discord.gg/urb](https://discord.gg/urb)
+
 ## Download
 
 Get `Glass-windows.zip` or `Glass-mac.zip` from the [releases page](https://github.com/lanaryy-hash/glass/releases).
