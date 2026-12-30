@@ -825,6 +825,7 @@ int main(int, char**) {
             glfwSwapBuffers(g_win);
         } }
 
+        app::quit();
         if (g_engIn >= 0) ::close(g_engIn);  // le moteur s'arrête seul
         { std::lock_guard lk(g_pidMx); for (pid_t p : g_pids) kill(p, SIGTERM); }
         ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplGlfw_Shutdown(); ImGui::DestroyContext();

@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "platform.h"
+#include "obs.h"
 #ifdef _WIN32
 #include <process.h>
 #define getpid _getpid
@@ -70,13 +71,15 @@ struct Settings {
     bool deskStats = false;                      // carte de stats du jour sur le bureau Windows
     bool deskLyrics = false;                     // paroles en direct sur le bureau Windows
     int deskLyrMode = 0;                         // 0 la phrase chantée, 1 la pochette et toutes les paroles (comme le lecteur plein écran)
-    int deskLyrPos = 0, deskLyrSize = 100, deskLyrColor = 0, deskLyrStyle = 0;  // position (bas, milieu, haut), %, couleurs (blanc, accent, album), animation (comme lyricsStyle)
+    int deskLyrPos = 0, deskLyrSize = 100, deskLyrColor = 0;  // position (bas, milieu, haut), %, couleurs (blanc, accent, album)
+    bool obs = false;                            // la chanson et les paroles dans OBS (page animée, dossier obs)
+    int obsShow = 0, obsColor = 0;               // 0 tout, 1 la chanson, 2 les paroles ; couleurs (blanc, accent, album)
     bool gamePause = true;                       // bureau figé pendant un jeu en plein écran
     int overlay = 0, ovPos = 0, ovSize = 100;    // titre et phrase par-dessus les jeux : 0 non, 1 plein écran, 2 toujours ; coin ; %
     bool deskBg = false;                         // le fond de Glass, animé, sur le bureau Windows
     std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
     int shuffle = 0;                             // 0 non, 1 aléatoire, 2 smart shuffle ; gardé d'une fois sur l'autre
-    int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
+    int lyricsStyle = 0;                         // ligne chantée, partout (fenêtre, mini-lecteur, bureau, OBS) : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
     bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
     int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso, 4 les deux couleurs de la pochette)
     float asciiSize = 1, asciiSpeed = 1, asciiAlpha = 1, asciiCustom[3] = {1, 1, 1};
@@ -256,7 +259,7 @@ static void saveSettings() {
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
-              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"deskLyrMode", s.deskLyrMode}, {"deskLyrPos", s.deskLyrPos}, {"deskLyrSize", s.deskLyrSize}, {"deskLyrColor", s.deskLyrColor}, {"deskLyrStyle", s.deskLyrStyle},
+              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"deskLyrMode", s.deskLyrMode}, {"deskLyrPos", s.deskLyrPos}, {"deskLyrSize", s.deskLyrSize}, {"deskLyrColor", s.deskLyrColor}, {"obs", s.obs}, {"obsShow", s.obsShow}, {"obsColor", s.obsColor},
               {"shuffle", s.shuffle}, {"gamePause", s.gamePause}, {"overlay", s.overlay}, {"ovPos", s.ovPos}, {"ovSize", s.ovSize}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"discordSp", s.discordSp}, {"discordBtn", s.discordBtn}, {"discordLyrics", s.discordLyrics}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
@@ -277,7 +280,8 @@ static void loadSettings() {
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
-    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("deskLyrMode", s.deskLyrMode); get("deskLyrPos", s.deskLyrPos); get("deskLyrSize", s.deskLyrSize); get("deskLyrColor", s.deskLyrColor); get("deskLyrStyle", s.deskLyrStyle);
+    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("deskLyrMode", s.deskLyrMode); get("deskLyrPos", s.deskLyrPos); get("deskLyrSize", s.deskLyrSize); get("deskLyrColor", s.deskLyrColor); get("obs", s.obs); get("obsShow", s.obsShow); get("obsColor", s.obsColor);
+    if (!s.lyricsStyle) get("deskLyrStyle", s.lyricsStyle);  // avant la v73, le bureau avait son propre effet
     get("shuffle", s.shuffle); s.shuffle = std::clamp(s.shuffle, 0, 2); g_shuffle = s.shuffle > 0; g_smart = s.shuffle == 2;
     get("gamePause", s.gamePause); get("overlay", s.overlay); get("ovPos", s.ovPos); get("ovSize", s.ovSize); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
@@ -1836,6 +1840,8 @@ static void listenLyrics(const Track& t, std::vector<LyricLine> ref, bool ai, bo
         if (!fresh && useShared(t)) { std::lock_guard lk(g_mx); g_genRunning = false; g_status = "Lyrics found in the Glass database"; wake(); return; }
         if (!ai) { std::lock_guard lk(g_mx); g_genRunning = false; g_status.clear(); if (!shown && g_lyrKey == t.uri) g_lyrState = 3; wake(); return; }
 #ifdef _WIN32
+        if (const char* win = getenv("SystemRoot"); win && !fileExists(fs::path(win) / "System32" / "vcomp140.dll"))
+            return fail("Lyrics AI needs Microsoft Visual C++: install it from aka.ms/vs/17/release/vc_redist.x64.exe", false);
         fs::path exe = wdir / "Release" / "whisper-cli.exe";
         if (!fileExists(exe)) {  // première fois : le programme (8 Mo) puis le modèle multilingue (190 Mo)
             fs::path zip = wdir / "whisper.zip";
@@ -6263,7 +6269,7 @@ static const struct { const char *name, *icon, *more; } kSetPages[] = {
     {"Desktop & games", u8"\uE7FC", "wallpaper overlay lyrics stats"},
 #endif
     {"Lyrics", ICO(u8"\uE720", u8"\uE029"), "translation karaoke ai"}, {"Sound", ICO(u8"\uE767", u8"\uE050"), "playback equalizer source"},
-    {"Accounts", ICO(u8"\uE77B", u8"\uE7FD"), "spotify apple music soundcloud sign in log out"}, {"Discord & friends", ICO(u8"\uE716", u8"\uE7EF"), "status listen together"},
+    {"Accounts", ICO(u8"\uE77B", u8"\uE7FD"), "spotify apple music soundcloud sign in log out"}, {"Discord & friends", ICO(u8"\uE716", u8"\uE7EF"), "status listen together obs stream"},
     {"Shortcuts", ICO(u8"\uE765", u8"\uE312"), "keyboard keys"}, {"System", ICO(u8"\uE770", u8"\uE30A"), "window notifications update backup"}};
 #undef ICO
 static const struct { const char *name, *page, *more; } kSetOpts[] = {
@@ -6280,7 +6286,7 @@ static const struct { const char *name, *page, *more; } kSetOpts[] = {
     {"Sync lyrics to the audio (AI)", "Lyrics", ""}, {"Write missing lyrics (AI)", "Lyrics", ""}, {"Spotify / Apple Music songs", "Sound", "audio source official youtube"},
     {"Preloaded songs (YouTube)", "Sound", "offline"}, {"YouTube audio cache", "Sound", "clear"}, {"Speed (files / YouTube)", "Sound", ""}, {"Crossfade", "Sound", "fade"}, {"Radio at end of list", "Sound", ""},
     {"Stop at end of list", "Sound", ""}, {"Equalizer", "Sound", "bass treble"}, {"Spotify", "Accounts", "account sign in log out premium free"}, {"Apple Music", "Accounts", "account sign in"},
-    {"SoundCloud", "Accounts", "account sign in"}, {"Discord status", "Discord & friends", "lyrics get glass spotify"}, {"Listen together", "Discord & friends", "party session code"},
+    {"SoundCloud", "Accounts", "account sign in"}, {"Discord status", "Discord & friends", "lyrics get glass spotify"}, {"Listen together", "Discord & friends", "party session code"}, {"OBS overlay", "Discord & friends", "stream streaming twitch video lyrics"},
     {"Keyboard media keys", "Shortcuts", ""}, {"Always on top", "System", "window"}, {"Notification on song change", "System", ""}, {"Notification on new releases", "System", "artist"},
     {"Version", "System", "update changelog"}, {"Full backup", "System", "restore export"}};
 static const char kLyrStyles[] = "Classic (karaoke fill)\0Typewriter\0Wave\0Glitch\0Neon\0Rise\0";
@@ -6779,7 +6785,8 @@ static void settingsView() {
             label("Colors");
             changed |= ImGui::Combo("##dlc", &g_set.deskLyrColor, "White\0Theme accent\0Album colors\0");
             label("Animation");
-            changed |= ImGui::Combo("##dla", &g_set.deskLyrStyle, kLyrStyles);
+            changed |= ImGui::Combo("##dla", &g_set.lyricsStyle, kLyrStyles);
+            hint("the same everywhere: see the preview in Lyrics");
         }
         section("Games");
         label("Pause during games");
@@ -6808,9 +6815,22 @@ static void settingsView() {
         changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
         label("Sung line animation");
         changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, kLyrStyles);
-#ifdef _WIN32
-        hint("for the lyrics in this window, when they're synced; the desktop has its own in Desktop & games");
-#endif
+        hint("everywhere: this window, the mini player, the desktop, OBS");
+        label("");
+        {  // aperçu : une phrase d'exemple qui tourne en boucle, même sans chanson
+            const char *ex = "This is how a sung line looks", *end = ex + strlen(ex);
+            float fs = 24 * S, w = g_bold->CalcTextSizeA(fs, FLT_MAX, 0, ex).x, fill = w * std::min(1.f, (float)fmod(now(), 4.0) / 3);
+            ImVec2 p = ImGui::GetCursorScreenPos() + ImVec2{0, 6 * S};
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            if (g_set.lyricsStyle) sungText(dl, g_bold, fs, p, ex, end, w, fs * 1.3f, fill, g_set.lyricsStyle, 1, 0, S, acc(), {1, 1, 1, 1}, true);
+            else {
+                dl->AddText(g_bold, fs, p, col(1, 1, 1, 0.3f), ex);
+                dl->PushClipRect(p, p + ImVec2{fill, fs * 1.3f}, true); dl->AddText(g_bold, fs, p, col(1, 1, 1), ex); dl->PopClipRect();
+            }
+            g_animBg = true;
+            ImGui::Dummy({w, fs * 1.6f});
+        }
+        hint("it moves here but not on a song? That song's lyrics aren't synced");
         label("Translate lyrics");
         {
             static const char* codes[] = {"", "en", "fr", "es", "de", "it", "pt", "ja", "ko", "zh-CN", "ar", "ru", "tr"};
@@ -6989,6 +7009,24 @@ static void settingsView() {
             label("\"Get Glass\" button");
             changed |= ImGui::Checkbox("##dcb", &g_set.discordBtn);
             hint("on your status, for the others: opens the Glass page");
+        }
+        section("Streaming (OBS)");
+        label("OBS overlay");
+        changed |= ImGui::Checkbox("##obs", &g_set.obs);
+        hint("the song, its cover and the lyrics on your stream or your videos, on a transparent background");
+        if (g_set.obs) {
+            label("Show in OBS");
+            changed |= ImGui::Combo("##obss", &g_set.obsShow, "Song and lyrics\0Song only\0Lyrics only\0");
+            label("Colors in OBS");
+            changed |= ImGui::Combo("##obsc", &g_set.obsColor, "White\0Theme accent\0Album colors\0");
+            label("Page for OBS");
+            if (ImGui::Button("Copy the file's address")) { ImGui::SetClipboardText(ustr(g_dir / "obs" / "glass-obs.html").c_str()); g_status = "Copied: paste it in OBS"; }
+            ImGui::SameLine();
+            if (ImGui::Button("Open the folder")) plat::openUrl(ustr(g_dir / "obs"));
+            label("");
+            ImGui::PushTextWrapPos(cardW - pad);
+            ImGui::TextDisabled("In OBS: Sources > + > Browser, tick \"Local file\" and choose glass-obs.html. The animation is the one chosen in Lyrics; it hides itself when the music is paused.");
+            ImGui::PopTextWrapPos();
         }
         section("Listen together");
         label("Listen together");
@@ -8549,7 +8587,15 @@ static void miniPlayer(ImGuiViewport* vp) {  // fenêtre compacte, toujours au p
         ImVec4 a4 = acc();
         centeredLine(dl, cx, ly + 4 * S, mw, line(cur - 1), ImGui::GetFont(), 14, col(1, 1, 1, 0.35f), 0, 0);
         if (g_set.neon > 0 && cur >= 0) glow(dl, {cx, ly + 50 * S}, mw * 0.35f, a4, 0.18f * g_set.neon);
-        centeredLine(dl, cx, ly + 36 * S, mw, cur >= 0 ? line(cur) : std::string(u8"• • •"), g_bold, 19, col(1, 1, 1, 0.45f), col(1, 1, 1), g_lyrSynced ? fill : 1);
+        if (g_lyrSynced && cur >= 0 && g_set.lyricsStyle) {  // avec l'effet choisi ; phrase longue : plus petite, puis coupée
+            std::string l = line(cur);
+            float fs = 19 * S * g_set.textScale, w = g_bold->CalcTextSizeA(fs, FLT_MAX, 0, l.c_str()).x, r = std::clamp(mw / std::max(w, 1.f), 0.6f, 1.f);
+            fs *= r; w *= r;
+            ImVec2 p{cx - std::min(w, mw) * 0.5f, ly + 36 * S + 19 * S * (1 - r) * 0.5f};
+            dl->PushClipRect({cx - mw * 0.5f, ly}, {cx + mw * 0.5f, ly + 74 * S}, true);
+            sungText(dl, g_bold, fs, p, l.c_str(), l.c_str() + l.size(), w, fs * 1.3f, w * fill, g_set.lyricsStyle, 1, cur, S * 0.7f, a4, {1, 1, 1, 1}, true);
+            dl->PopClipRect();
+        } else centeredLine(dl, cx, ly + 36 * S, mw, cur >= 0 ? line(cur) : std::string(u8"• • •"), g_bold, 19, col(1, 1, 1, 0.45f), col(1, 1, 1), g_lyrSynced ? fill : 1);
         centeredLine(dl, cx, ly + 74 * S, mw, line(cur + 1), ImGui::GetFont(), 14, col(1, 1, 1, 0.35f), 0, 0);
     }
 }
@@ -9660,6 +9706,62 @@ int app::timeoutMs(bool visible, bool front) {
     return -1;
 }
 
+// ---------- OBS : une page animée (source « Navigateur ») dans g_dir/obs. Glass n'écrit que state.js, quand quelque chose change ; la page avance seule entre deux ----------
+static void inkColors(int mode, ImVec4& main, ImVec4& second);
+static std::string g_obsSent, g_obsImage, g_obsCover;  // dernier état écrit ; pochette du titre, et son adresse pour la page
+static void obsCover() {  // http : tel quel ; fichier ou pochette d'un fichier audio : copiée à côté de la page (OBS ne lit pas ailleurs)
+    if (g_obsImage == g_cur.image) return;
+    g_obsImage = g_cur.image;
+    g_obsCover = g_obsImage.rfind("http", 0) == 0 ? g_obsImage : "";
+    if (!g_obsCover.empty() || g_obsImage.empty()) return;
+    std::thread([src = g_obsImage] {
+        std::vector<uint8_t> px;
+        int w = 0, h = 0;
+        if (!plat::decodeImage(src, 300, px, w, h) || px.size() < (size_t)w * h * 4) return;
+        for (size_t i = 0; i + 3 < px.size(); i += 4) std::swap(px[i], px[i + 2]);
+        int32_t head[] = {54 + w * h * 4, 0, 54, 40, w, -h, 1 | 32 << 16, 0, w * h * 4, 0, 0, 0, 0};  // BMP, première ligne en haut
+        std::lock_guard lk(g_mx);
+        if (g_obsImage != src) return;
+        writeFile(g_dir / "obs" / "cover.bmp", "BM" + std::string((char*)head, sizeof head) + std::string((char*)px.data(), (size_t)w * h * 4));
+        g_obsCover = "cover.bmp?" + std::to_string(std::hash<std::string>{}(src));
+        wake();
+    }).detach();
+}
+static void updateObs(bool quit = false) {  // g_mx tenu
+    static long long start = 0;
+    static double last = -1;
+    static bool was = false;
+    bool on = g_set.obs && !quit, play = on && isPlaying();
+    if (!on && g_obsSent.empty()) return;
+    if (play && was && now() - last < 0.25) return;
+    last = now(); was = play;
+    if (on && g_obsSent.empty()) {
+        std::error_code ec;
+        fs::create_directories(g_dir / "obs", ec);
+        if (fs::path f = g_dir / "obs" / "glass-obs.html"; readFile(f) != kObsPage) writeFile(f, kObsPage);
+    }
+    json j = json::object();  // vide : rien à montrer
+    if (play) {
+        double rate = g_sp ? 1 : g_set.speed;
+        long long s = nowId() - (long long)(posMs() / rate);
+        if (std::abs(s - start) > 300) start = s;  // ne change qu'après un saut dans le titre
+        obsCover();
+        ImVec4 ink, ink2;
+        inkColors(g_set.obsColor, ink, ink2);
+        auto hex = [](ImVec4 c) { char b[8]; auto v = [](float x) { return (int)(std::clamp(x, 0.f, 1.f) * 255 + 0.5f); }; snprintf(b, sizeof b, "#%02x%02x%02x", v(c.x), v(c.y), v(c.z)); return std::string(b); };
+        json lines = json::array();
+        if (g_set.obsShow != 1 && syncedLyrics()) for (auto& l : g_lyr) lines.push_back({l.t, l.w});
+        auto off = g_lyrOff.find(g_cur.uri);
+        j = {{"title", g_cur.title}, {"artist", g_cur.artist}, {"image", g_obsCover}, {"playing", true}, {"start", start}, {"rate", rate}, {"dur", (long long)durMs()},
+             {"off", off == g_lyrOff.end() ? 0 : off->second}, {"lines", lines}, {"mode", g_set.obsShow}, {"style", g_set.lyricsStyle},
+             {"acc", hex(g_set.obsColor ? ink : acc())}, {"ink", hex(ink)}, {"ink2", hex(ink2)}};
+    }
+    std::string want = "glass(" + j.dump(-1, ' ', false, json::error_handler_t::replace) + ")";
+    if (want != g_obsSent) writeFile(g_dir / "obs" / "state.js", want);
+    g_obsSent = on ? want : "";
+}
+void app::quit() { std::lock_guard lk(g_mx); updateObs(true); }
+
 bool app::tick() {
     int pick;
     {
@@ -9673,7 +9775,7 @@ bool app::tick() {
         if (g_spEnded) { g_spEnded = false; onTrackEnd(); }
         if (g_playAt > 0 && !g_spPaused && now() >= g_playAt) { if (g_sp && !g_spApple) spPlay(); else g_playAt = 0; }
         partyTick();
-        if (isPlaying() && (g_lyricsOpen || g_full || (g_mini && g_miniLyrics) || g_set.deskLyrics)) ensureLyrics(g_cur, false);  // même caché : déjà là quand on revient (Alt+Tab)
+        if (isPlaying() && (g_lyricsOpen || g_full || (g_mini && g_miniLyrics) || g_set.deskLyrics || (g_set.obs && g_set.obsShow != 1))) ensureLyrics(g_cur, false);  // même caché : déjà là quand on revient (Alt+Tab)
         if (g_sleepAt > 0 && now() >= g_sleepAt) { g_sleepAt = 0; pausePlayback(); g_status = "Sleep timer: playback stopped"; }
         {  // minuterie : les 30 dernières secondes, le son descend doucement (remis à son niveau une fois arrêté)
             float vm = g_sleepAt > 0 ? (float)std::clamp((g_sleepAt - now()) / 30.0, 0.0, 1.0) : 1.f;
@@ -9709,6 +9811,7 @@ bool app::tick() {
         if (g_logoDirty) { g_logoDirty = false; applyLogo(); saveSettings(); }  // logo téléchargé : appliqué depuis le fil de la fenêtre (Dock du Mac)
         if (g_fontDirty) { g_fontDirty = false; applyFont(); }  // avant NewFrame : ImGui peut changer de police ici
         updateDiscord();
+        updateObs();
         if (now() - g_updT > 6 * 3600) { g_updT = now(); checkUpdate(); }
         checkReleases();
         dayNight();
@@ -9923,7 +10026,7 @@ static bool deskScene(ImDrawList* dl, ImVec2 size, ImVec4 m, bool still) {
         float bh = rows[i].size() * lh, edge = std::min(y - top, top + h - y - bh) / (90 * s);  // s'efface en haut et en bas
         if (edge > 0) {
             float a = std::min(1.f, edge) * (isPlaying() ? 1.f : 0.6f);
-            if (i == cur) drawRows(dl, rows[i], g_bold, fs, {lx, y}, 0, a, sungPart(i, pos), 0.5f, ink, g_set.deskLyrStyle, i, s);
+            if (i == cur) drawRows(dl, rows[i], g_bold, fs, {lx, y}, 0, a, sungPart(i, pos), 0.5f, ink, g_set.lyricsStyle, i, s);
             else for (size_t j = 0; j < rows[i].size(); j++) dl->AddText(g_bold, fs, {lx, y + j * lh}, ImGui::ColorConvertFloat4ToU32({ink2.x, ink2.y, ink2.z, a * (i < cur ? 0.3f : 0.45f)}), rows[i][j].s.c_str());
         }
         y += bh + gap;
@@ -9943,7 +10046,7 @@ static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chant�
     float y = m.y + m.w * (g_set.deskLyrPos == 0 ? 0.76f : g_set.deskLyrPos == 1 ? 0.52f : 0.2f);  // bas de la phrase chantée
     ImVec4 ink, ink2;
     inkColors(g_set.deskLyrColor, ink, ink2);
-    int style = g_set.deskLyrStyle;  // un choix à part, comme dans la fenêtre : « Animations » ne le coupe pas
+    int style = g_set.lyricsStyle;  // comme dans la fenêtre : « Animations » ne le coupe pas
     float k = g_set.animations ? std::clamp(age / 350, 0.f, 1.f) : 1, on = isPlaying() ? 1.f : 0.5f;
     k = 1 - (1 - k) * (1 - k) * (1 - k);
     auto block = [&](int i, ImFont* f, float size, float y, bool up, float alpha, float fill, ImVec4 c4, int ls) {  // une phrase centrée, sur plusieurs lignes si besoin ; up : y = le bas du bloc

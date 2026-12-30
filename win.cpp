@@ -1580,6 +1580,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION jl{}; jl.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     SetInformationJobObject(g_job, JobObjectExtendedLimitInformation, &jl, sizeof jl);
 
+    if (!LoadLibraryW(L"mfplat.dll") || !LoadLibraryW(L"mfreadwrite.dll")) {  // Windows « N » : vendu sans la partie multimédia
+        MessageBoxW(nullptr, L"This Windows has no media support (\"N\" edition).\n\nIn the page that opens, add the \"Media Feature Pack\", restart the PC, then open Glass again.", L"Glass", MB_ICONWARNING);
+        ShellExecuteW(nullptr, L"open", L"ms-settings:optionalfeatures", nullptr, nullptr, SW_SHOWNORMAL);
+        return 1;
+    }
     MFStartup(MF_VERSION, MFSTARTUP_LITE);
     IMFMediaEngineClassFactory* factory; IMFAttributes* attr;
     CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&factory));
@@ -1690,6 +1695,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         last = nowS();
     }
 
+    app::quit();
     if (fgHook) UnhookWinEvent(fgHook);
     showTray(false);
     overlayClose();

@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(imgui json)
 set(IMGUI_CORE ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp)
 
 if(WIN32)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")  # tout dans Glass.exe : marche sans « Visual C++ Redistributable » (msvcp140.dll...)
   # WebView2 : sert à faire tourner le lecteur web officiel de Spotify (invisible)
   FetchContent_Declare(webview2 URL https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4258.31 DOWNLOAD_NAME webview2.zip)
   FetchContent_MakeAvailable(webview2)
@@ -27,10 +28,12 @@ if(WIN32)
   add_custom_command(TARGET Glass POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:Glass> $<TARGET_FILE_DIR:Glass>/GlassPlayer.exe)
   # C++/WinRT (encart multimédia, notifications) : en C++17 il inclut <experimental/coroutine>, refusé par Visual Studio 2026
   set_source_files_properties(win.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
+  # mfplat / mfreadwrite absents (Windows N) : Glass s'ouvre quand même et dit quoi installer (voir wWinMain)
+  target_link_options(Glass PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
   target_link_options(Glass PRIVATE /DEBUG /OPT:REF /OPT:ICF)  # .pdb pour le rapport de plantage (crash.txt)
   target_compile_definitions(Glass PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(Glass PRIVATE nlohmann_json::nlohmann_json
-    dbghelp d3d11 dcomp d3dcompiler dwmapi winmm mfplat mfreadwrite mfuuid wininet windowscodecs shlwapi propsys version windowsapp gdiplus
+    dbghelp d3d11 dcomp d3dcompiler dwmapi winmm mfplat mfreadwrite mfuuid wininet windowscodecs shlwapi propsys version windowsapp gdiplus delayimp
     ${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib)
 else()
   # macOS : GLFW + OpenGL pour la fenêtre, AVFoundation pour le son, WKWebView pour le lecteur Spotify

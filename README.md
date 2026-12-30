@@ -10,7 +10,7 @@ Your Spotify, Apple Music, SoundCloud and YouTube libraries plus your own files,
 Get `Glass-windows.zip` or `Glass-mac.zip` from the [releases page](https://github.com/lanaryy-hash/glass/releases).
 Installed copies update themselves: an **Update available** button appears in the title bar.
 
-- **Windows:** unzip and run `Glass.exe`.
+- **Windows:** unzip and run `Glass.exe`. No Visual C++ install needed; on Windows "N" editions, add Microsoft's *Media Feature Pack* first.
 - **Mac:** unzip, drag Glass to Applications, then once in Terminal: `xattr -cr /Applications/Glass.app` (the app is not signed by Apple).
   Data lives in `~/Library/Application Support/Glass`.
 
@@ -43,12 +43,13 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Right-click a song** — in a list, the queue or the player bar: favorites, playlists, queue, radio, share card, or copy its title, artist or Spotify link.
 - **Share cards** — right-click a song > *Share card*, or *Share* at the end of the Wrapped: an image in your theme colors, copied to the clipboard and saved in Pictures/Glass.
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
-- **Lyrics animations** — the sung line can be a karaoke fill, a typewriter, a wave, a glitch, neon or letters rising into place (Settings > Lyrics). **Translation**: each line translated underneath, in the language you pick.
+- **Lyrics animations** — the sung line can be a karaoke fill, a typewriter, a wave, a glitch, neon or letters rising into place (Settings > Lyrics, with a live preview). The same effect is used in the window, the mini player, the desktop lyrics and OBS. **Translation**: each line translated underneath, in the language you pick.
 - **For you** — on Home, a new playlist every day: songs like your top artists of the month that you've never played.
 - **Visualizer backgrounds** — Settings > Background > *Visualizer*: circles, waves or particles dancing to the music (to the real sound on Windows).
 - **Desktop stats** (Windows) — a card on your desktop with your minutes listened today, top artist of the day and listening streak.
 - **Desktop lyrics** (Windows) — the line being sung, big on your own wallpaper (Glass leaves it alone, even if it's animated) or on a Glass background, with the next one below: position, size, colors (theme or album) and animation of your choice. Or the full-screen look: the big cover on the left, all the lyrics on the right.
 - **Games** (Windows) — Settings > Desktop & games: the animated wallpaper and the desktop lyrics stop while a game is in full screen (Discord and browsers don't count), and an optional overlay shows the song and the line being sung over a borderless game (the mouse goes through it).
+- **OBS overlay** — Settings > Discord & friends: the song, its cover and the animated lyrics on your stream or your videos, on a transparent background. In OBS, add a *Browser* source, tick *Local file* and choose `glass-obs.html`.
 - **Listen together** — start a session (Settings > Discord & friends) and give your code: a friend's Glass plays the same song at the same moment (through the free ntfy.sh relay).
 - **Duplicates** — a button on each playlist shows the songs that are in it twice; one click keeps one of each in your own playlists.
 - **Global shortcuts** (Windows) — your own key combos for play/pause, next, previous, like and the mini player, even when Glass is in the background.
