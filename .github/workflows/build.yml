@@ -1,4 +1,4 @@
-# À chaque envoi du code : Glass pour Windows et pour Mac, puis une « version » GitHub (vN) avec les deux.
+# À chaque envoi du code : Glass pour Windows et pour Mac, puis une « version » GitHub (vN) : Windows dès qu'il est prêt, Mac ajouté ensuite.
 # Les Glass déjà installées la voient et proposent « Mise à jour disponible ».
 name: Glass
 on:
@@ -79,19 +79,33 @@ jobs:
           name: Glass-mac
           path: Glass-mac.zip
 
-  release:
-    needs: [windows, mac]
+  release:  # sans attendre le Mac : GitHub manque parfois de machines Mac et annule cette partie
+    needs: windows
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          merge-multiple: true
+          name: Glass-windows
       - name: Publier la version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NOTES: ${{ github.event.head_commit.message }}
         run: |
-          gh release create "v${{ env.GLASS_VERSION }}" Glass-windows.zip Glass-mac.zip -R "${{ github.repository }}" \
+          gh release create "v${{ env.GLASS_VERSION }}" Glass-windows.zip -R "${{ github.repository }}" \
             --title "Glass ${{ env.GLASS_VERSION }}" --notes "$NOTES"
+
+  release-mac:  # les Glass sur Mac ne proposent la mise à jour qu'une fois leur fichier ajouté
+    needs: [release, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Glass-mac
+      - name: Ajouter la version Mac
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "v${{ env.GLASS_VERSION }}" Glass-mac.zip --clobber -R "${{ github.repository }}"
