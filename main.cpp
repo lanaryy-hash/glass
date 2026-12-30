@@ -3672,6 +3672,7 @@ static void vizBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
         dl->AddCircleFilled(c, R * (0.05f + 0.1f * bass), C(0, 1, 0.5f), 48);
     }
 }
+static bool g_artMid = false;  // sur le bureau : Saturne et la lune au milieu (un peu à droite dans la fenêtre)
 static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px);
 static void artBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int bg, float px) {  // fond 10 à 30 : ASCII ; 40 à 42 : visualiseur
     if (bg >= 40) vizBg(dl, a, b, bg - 40); else asciiBg(dl, a, b, bg - 10, px);
@@ -3777,7 +3778,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     };
     if (kind == 0) {  // Saturne : planète éclairée de côté, anneaux inclinés (derrière / devant), petite galaxie spirale au loin, étoiles
         float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.2f;
-        ImVec2 pc{W * (0.6f + 0.015f * sinf(t * 0.21f)), H * (0.5f + 0.025f * sinf(t * 0.33f))}, gc{W * 0.18f, H * 0.24f};
+        ImVec2 pc{W * ((g_artMid ? 0.5f : 0.6f) + 0.015f * sinf(t * 0.21f)), H * (0.5f + 0.025f * sinf(t * 0.33f))}, gc{W * 0.18f, H * 0.24f};
         float tilt = -0.38f + 0.05f * sinf(t * 0.17f), ct = cosf(tilt), st = sinf(tilt), flat = 0.26f, G = std::min(W, H) * 0.17f;
         const float lx = -0.56f, ly = -0.46f, lz = 0.69f;  // lumière : en haut à gauche, devant
         auto ringAt = [&](float rr, float ang) {  // densité des anneaux (C pâle, B brillant, division de Cassini, A, bord)
@@ -3909,7 +3910,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         }
     } else if (kind == 5) {  // océan de nuit : lune, étoiles, vagues en perspective, reflet de la lune
         float W = b.x - a.x, H = b.y - a.y, hz = rows * 0.42f, mr = std::min(W, H) * 0.09f;
-        ImVec2 mc{W * 0.72f, H * 0.2f};
+        ImVec2 mc{W * (g_artMid ? 0.5f : 0.72f), H * (g_artMid ? 0.27f : 0.2f)};
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
             float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
             if (y < hz) {
@@ -9261,13 +9262,14 @@ static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chant�
 
 int app::desktopFps() { std::lock_guard lk(g_mx); return g_set.deskBg || (g_set.deskLyrics && isPlaying() && deskLyrReady()) ? 30 : 1; }
 
-void app::desktopFrame(ImDrawList* dl, ImVec2, const std::vector<ImVec4>& screens) {
+void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens) {
     std::lock_guard lk(g_mx);
-    if (g_set.deskBg) for (auto& m : screens) {  // fond animé (Saturne sinon), une fois par écran : centré sur chacun
-        ImVec2 p0{m.x, m.y}, p1{m.x + m.z, m.y + m.w};
-        dl->PushClipRect(p0, p1);
-        artBg(dl, p0, p1, (g_set.bg >= 10 && g_set.bg <= 30) || g_set.bg >= 40 ? g_set.bg : 10, 14 * g_set.asciiSize);
-        dl->PopClipRect();
+    if (g_set.deskBg) {  // fond animé (Saturne sinon) : une seule scène étalée sur tous les écrans, son centre au milieu du principal
+        ImVec4 m = screens.empty() ? ImVec4{0, 0, size.x, size.y} : screens[0];
+        ImVec2 c{m.x + m.z / 2, m.y + m.w / 2}, h{std::max(c.x, size.x - c.x), std::max(c.y, size.y - c.y)};
+        g_artMid = true;
+        artBg(dl, c - h, c + h, (g_set.bg >= 10 && g_set.bg <= 30) || g_set.bg >= 40 ? g_set.bg : 10, 14 * g_set.asciiSize);
+        g_artMid = false;
     }
     else {  // carte seule : l'image du bureau de Windows, remplie sur chaque écran comme le fait Windows
         std::string wall = plat::wallpaper();
