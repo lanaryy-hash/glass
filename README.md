@@ -33,10 +33,12 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Quick search** (Ctrl+K) — a bar in the middle of the screen: type a few letters to play a song, open a playlist or an artist, change theme or jump to a setting, all from the keyboard.
 - **New releases** — on Home, the latest albums and singles of your artists, with a notification when one of them releases something.
 - **Back / forward** — arrows at the top, mouse side buttons or Alt+arrows; each page keeps its scroll position.
+- **Smart shuffle** — click the shuffle button twice: every 3 songs, Glass slips in one you don't have, close to the artists of the playlist (your playlist itself doesn't change). Shuffle stays on after you close Glass.
 - **Custom radios** — the RADIO section (+): from a song, an artist and/or a style. Or right-click a song or a playlist > *Start radio*. Radios never end: new songs are added before the last one. Songs are picked with Deezer's public catalog and played on Spotify (or Apple Music) when found.
 - **Copy to Spotify** — right-click any playlist (YouTube, SoundCloud, Glass…) to recreate it on your Spotify account.
 - **Stats and Wrapped** — top artists, songs, genre, listening streak, biggest day, new artists, listening hours. *Your Wrapped*: a full-screen animated story of your year, with your songs playing along.
 - **Listening calendar** — in Stats, one square per day over the last year, brighter when you listened a lot; click a day to see (and play) its songs.
+- **Copy** — right-click a song (in a list, the queue or the player bar) to copy its title, its artist, both, or its Spotify link.
 - **Share cards** — right-click a song > *Share card*, or *Share* at the end of the Wrapped: an image in your theme colors, copied to the clipboard and saved in Pictures/Glass.
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
 - **Lyrics animations** — the sung line can be a karaoke fill, a typewriter, a wave, a glitch, neon or letters rising into place (Settings > Lyrics). **Translation**: each line translated underneath, in the language you pick.

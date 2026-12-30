@@ -75,6 +75,7 @@ struct Settings {
     int overlay = 0, ovPos = 0, ovSize = 100;    // titre et phrase par-dessus les jeux : 0 non, 1 plein écran, 2 toujours ; coin ; %
     bool deskBg = false;                         // le fond de Glass, animé, sur le bureau Windows
     std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
+    int shuffle = 0;                             // 0 non, 1 aléatoire, 2 smart shuffle ; gardé d'une fois sur l'autre
     int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
     bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
     int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso, 4 les deux couleurs de la pochette)
@@ -135,6 +136,7 @@ static int g_tr = -1, g_pos = 0;        // titre de la liste (-1 = vient de la f
 static std::vector<int> g_order;
 static std::deque<Track> g_queue;       // « lire ensuite » / « ajouter à la file »
 static Track g_cur;
+static bool g_smart = false;                // smart shuffle : des suggestions mêlées à l'aléatoire
 static bool g_has = false, g_shuffle = false, g_repeat = false, g_loading = false, g_failed = false;
 static fs::path g_ready;                // fichier YouTube prêt à jouer
 static std::atomic<int> g_gen{0};       // invalide les téléchargements périmés
@@ -206,7 +208,9 @@ static Track trackFrom(const json& j) {
     return t;
 }
 
+static List g_smartList{"glass:smart", "Smart shuffle"};  // suggestions du smart shuffle : à part, car ajouter une liste à g_lists déplacerait les autres pendant l'affichage
 static List* findList(const std::string& uri) {
+    if (uri == g_smartList.uri) return &g_smartList;
     if (uri == "search") return &g_search;
     for (auto& l : g_lists) if (l.uri == uri) return &l;
     return nullptr;
@@ -253,7 +257,7 @@ static void saveSettings() {
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
               {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"deskLyrMode", s.deskLyrMode}, {"deskLyrPos", s.deskLyrPos}, {"deskLyrSize", s.deskLyrSize}, {"deskLyrColor", s.deskLyrColor}, {"deskLyrStyle", s.deskLyrStyle},
-              {"gamePause", s.gamePause}, {"overlay", s.overlay}, {"ovPos", s.ovPos}, {"ovSize", s.ovSize}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
+              {"shuffle", s.shuffle}, {"gamePause", s.gamePause}, {"overlay", s.overlay}, {"ovPos", s.ovPos}, {"ovSize", s.ovSize}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"discordSp", s.discordSp}, {"discordBtn", s.discordBtn}, {"discordLyrics", s.discordLyrics}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify}, {"notifyRel", s.notifyRel}, {"vinyl", s.vinyl}, {"dayNight", s.dayNight}, {"dayAt", s.dayAt}, {"nightAt", s.nightAt}, {"themeSlot", s.themeSlot}, {"dayTheme", s.dayTheme}, {"nightTheme", s.nightTheme},
@@ -274,6 +278,7 @@ static void loadSettings() {
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
     get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("deskLyrMode", s.deskLyrMode); get("deskLyrPos", s.deskLyrPos); get("deskLyrSize", s.deskLyrSize); get("deskLyrColor", s.deskLyrColor); get("deskLyrStyle", s.deskLyrStyle);
+    get("shuffle", s.shuffle); s.shuffle = std::clamp(s.shuffle, 0, 2); g_shuffle = s.shuffle > 0; g_smart = s.shuffle == 2;
     get("gamePause", s.gamePause); get("overlay", s.overlay); get("ovPos", s.ovPos); get("ovSize", s.ovSize); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
@@ -1937,14 +1942,74 @@ static void pausePlayback() {
     else plat::audioPause();
 }
 
+// ---------- smart shuffle : toutes les 3 chansons de la liste, une suggestion (radios Deezer de ses artistes) ; la playlist, elle, ne change pas ----------
+static const int kSmartEvery = 3;
+static int g_sinceSmart = 0;                // chansons de la liste jouées depuis la dernière suggestion
+static std::string g_smartFor;              // la liste pour laquelle les suggestions ont été cherchées
+static bool g_smartBusy = false;
+static double g_smartT = -100;
+static std::set<std::string> g_smartSeen;   // déjà proposées pour cette liste
+static std::string songKey(const Track& t) { return lower(baseTitle(t.title) + "\n" + firstArtist(t.artist)); }
+static List* smartList() { return g_smart && g_smartFor == g_plUri ? &g_smartList : nullptr; }
+static void smartFill() {  // g_mx tenu ; en cherche d'autres quand il en reste peu
+    if (!g_smart) return;
+    for (const char* p : {"radio:", "glass:radio", "mix:", "foryou:"}) if (g_plUri.rfind(p, 0) == 0) return;  // déjà des suggestions
+    List *s = &g_smartList, *l = findList(g_plUri);
+    if (g_smartFor != g_plUri) { g_smartFor = g_plUri; g_smartSeen.clear(); s->tracks.clear(); g_smartT = -100; g_sinceSmart = 0; }
+    if (!l || l->tracks.empty() || g_smartBusy || s->tracks.size() >= 5 || now() - g_smartT < 30) return;
+    g_smartBusy = true; g_smartT = now();
+    std::mt19937 rng{std::random_device{}()};
+    std::vector<std::string> arts;  // 4 artistes de la liste, au hasard : ceux qui y sont beaucoup sortent plus souvent
+    for (int i = 0; i < 40 && arts.size() < 4; i++) {
+        std::string a = firstArtist(l->tracks[rng() % l->tracks.size()].artist);
+        if (!a.empty() && std::find(arts.begin(), arts.end(), a) == arts.end()) arts.push_back(a);
+    }
+    std::set<std::string> have = g_smartSeen;
+    for (auto& t : l->tracks) have.insert(songKey(t));
+    std::thread([uri = g_plUri, arts, have = std::move(have), rng]() mutable {
+        std::vector<Track> out;
+        for (auto& a : arts) { int n = 0; for (auto& t : deezerRadio(a)) if (n < 5 && have.insert(songKey(t)).second) { out.push_back(t); n++; } }
+        std::shuffle(out.begin(), out.end(), rng);
+        std::lock_guard lk(g_mx);
+        g_smartBusy = false;
+        if (g_smartFor != uri) { g_smartT = -100; smartFill(); return; }  // tu as changé de liste entre-temps
+        for (auto& t : out) { g_smartSeen.insert(songKey(t)); g_smartList.tracks.push_back(t); }
+        spMatch(g_smartList.uri);
+        wake();
+    }).detach();
+}
+
+// La suite de la liste, suggestions comprises. pos : place dans g_order ; -1, -2... : 1re, 2e suggestion.
+struct Next { int pos; const Track* t; };
+static std::vector<Next> nextUp(int n) {
+    std::vector<Next> out;
+    List *l = findList(g_plUri), *s = smartList();
+    int sug = 0, since = g_sinceSmart;
+    for (int k = 1; l && (int)out.size() < n && k < (int)g_order.size(); k++) {
+        if (s && since >= kSmartEvery && sug < (int)s->tracks.size()) {
+            out.push_back({-1 - sug, &s->tracks[sug]}); sug++; since = 0;
+            if ((int)out.size() >= n) break;
+        }
+        int pos = (g_pos + k) % (int)g_order.size();
+        if (g_order[pos] < (int)l->tracks.size()) { out.push_back({pos, &l->tracks[g_order[pos]]}); since++; }
+    }
+    return out;
+}
+static void startTrack(const Track& t);
+static void playSmart(int i) {  // la i-ème suggestion en attente ; celles d'avant sont passées
+    List* s = smartList();
+    if (!s || i >= (int)s->tracks.size()) return;
+    Track t = s->tracks[i];
+    s->tracks.erase(s->tracks.begin(), s->tracks.begin() + i + 1);
+    g_sinceSmart = 0; g_tr = -1;
+    startTrack(t);
+    if (g_status.empty()) g_status = "Smart shuffle: a suggestion, not in your playlist";
+}
+
 // Les prochains titres : la file d'attente d'abord, puis la suite de la liste.
 static std::vector<Track> upcoming(int n) {
     std::vector<Track> out(g_queue.begin(), g_queue.begin() + std::min<size_t>(n, g_queue.size()));
-    List* l = findList(g_plUri);
-    for (int k = 1; l && (int)out.size() < n && k < (int)g_order.size(); k++) {
-        int i = g_order[(g_pos + k) % g_order.size()];
-        if (i < (int)l->tracks.size()) out.push_back(l->tracks[i]);
-    }
+    for (auto& x : nextUp(n - (int)out.size())) out.push_back(*x.t);
     return out;
 }
 
@@ -2053,7 +2118,7 @@ static void startTrack(const Track& t) {
 static void playPos(int pos) {
     List* l = findList(g_plUri);
     if (!l || g_order.empty() || pos >= (int)g_order.size() || g_order[pos] >= (int)l->tracks.size()) return;
-    g_pos = pos; g_tr = g_order[pos];
+    g_pos = pos; g_tr = g_order[pos]; g_sinceSmart++;
     startTrack(l->tracks[g_tr]);
 }
 
@@ -2071,6 +2136,7 @@ static void play(const std::string& uri, int tr, const std::vector<int>* view = 
         std::shuffle(g_order.begin() + 1, g_order.end(), std::mt19937{std::random_device{}()});
         playPos(0);
     } else playPos((int)(it - g_order.begin()));
+    smartFill();
 }
 
 // Aléatoire pendant la lecture : mélange la suite (le titre en cours reste en tête) ou remet l'ordre de la liste.
@@ -2080,8 +2146,12 @@ static void spModes(bool shuffle) {  // le lecteur Spotify suit : Discord et l'a
     send({{"cmd", "api"}, {"method", "PUT"}, {"path", "/v1/me/player/" + what + "&device_id=" + g_sdkDevice}});
 }
 static void toggleRepeat() { g_repeat = !g_repeat; spModes(false); }
-static void toggleShuffle(bool tell = true) {
-    g_shuffle = !g_shuffle;
+static void setShuffle(int mode, bool tell = true) {  // 0 non, 1 aléatoire, 2 smart shuffle
+    const bool was = g_shuffle;
+    g_shuffle = mode > 0; g_smart = mode == 2;
+    if (g_set.shuffle != mode) { g_set.shuffle = mode; saveSettings(); }
+    smartFill();
+    if (g_shuffle == was) return;  // aléatoire <-> smart : l'ordre reste le même
     if (tell) spModes(true);
     if (g_order.empty()) return;
     g_pos = std::min(g_pos, (int)g_order.size() - 1);
@@ -2095,6 +2165,8 @@ static void toggleShuffle(bool tell = true) {
         g_pos = (int)(std::find(g_order.begin(), g_order.end(), cur) - g_order.begin());
     }
 }
+
+static void toggleShuffle() { setShuffle((g_set.shuffle + 1) % 3); }
 
 // ---------- radio : à la fin d'une liste, des titres proches (radio d'artiste de Deezer : publique, sans compte) ----------
 static std::set<std::string> g_radioSeen;  // titres déjà proposés pendant la session
@@ -2234,6 +2306,10 @@ static void moreRadio(const std::string& uri) {
 static void step(int d) {
     if (d == 0 && g_has) { Track t = g_cur; startTrack(t); return; }
     if (d > 0 && !g_queue.empty()) { Track t = g_queue.front(); g_queue.pop_front(); g_tr = -1; startTrack(t); return; }
+    if (d > 0) {
+        smartFill();
+        if (List* s = smartList(); s && g_sinceSmart >= kSmartEvery && !s->tracks.empty()) { playSmart(0); return; }
+    }
     List* l = findList(g_plUri);
     if (d < 0 && g_shuffle && g_has) {  // aléatoire : le titre vraiment joué avant, pas le voisin dans l'ordre mélangé ; « suivant » ramène ensuite à celui qu'on quitte
         if (g_back.empty()) { step(0); return; }
@@ -2602,7 +2678,7 @@ static void onPlayer(const json& j) {  // messages de la page Spotify (g_mx tenu
     else if (t == "modes" && mine) {
         bool rep = j.value("rep", false), shuf = j.value("shuf", false), first = j.value("first", false);
         if (rep != g_repeat) { if (first) spModes(false); else g_repeat = rep; }  // au début du titre, c'est Glass qui décide
-        if (shuf != g_shuffle) { if (first) spModes(true); else toggleShuffle(false); }
+        if (shuf != g_shuffle) { if (first) spModes(true); else setShuffle(shuf, false); }
     }
     else if (t == "state" && mine) webState(j);
     else if (t == "state" && !j.value("paused", true)) wvPost({{"cmd", "pause"}});  // démarré en retard : un seul son à la fois
@@ -3030,6 +3106,19 @@ static bool iconBtn(const char* id, const char* icon, float size, bool active = 
     iconAt(dl, c, icon, size * 0.42f * pr, active ? accU() : col(1, 1, 1, 0.72f + 0.28f * hv));
     if (active) dl->AddCircleFilled(p + ImVec2{size * 0.5f, size - 2 * S}, 2 * S, accU());
     ImGui::PopID();
+    return r;
+}
+
+static bool shuffleBtn(const char* id, float size) {  // une étoile en plus pour le smart shuffle
+    ImVec2 c = ImGui::GetCursorScreenPos() + ImVec2{size * 0.8f, size * 0.24f};
+    bool r = iconBtn(id, I_SHUFFLE, size, g_shuffle);
+    ImGui::SetItemTooltip("%s", g_smart ? "Smart shuffle: every 3 songs, one you don't have, picked for this playlist" : g_shuffle ? "Shuffle on (click again for smart shuffle)" : "Shuffle");
+    if (g_smart) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        float a = size * 0.15f, b = a * 0.28f;
+        dl->AddQuadFilled(c - ImVec2{0, a}, c + ImVec2{b, 0}, c + ImVec2{0, a}, c - ImVec2{b, 0}, accU());
+        dl->AddQuadFilled(c - ImVec2{a, 0}, c - ImVec2{0, b}, c + ImVec2{a, 0}, c + ImVec2{0, b}, accU());
+    }
     return r;
 }
 
@@ -6947,6 +7036,7 @@ static void shareCard(const plat::ShareCard& c) {  // g_mx tenu
 }
 
 // Menu clic droit d'un titre (toutes les listes).
+static void copyItems(const Track& t);
 static bool g_wasExtra = false;  // le titre retiré n'était que dans Glass (extras.json), pas sur Spotify
 static void trackMenu(List& l, int i, int& removeAt) {
     Track t = l.tracks[i];
@@ -6966,8 +7056,7 @@ static void trackMenu(List& l, int i, int& removeAt) {
         if (ImGui::MenuItem("New playlist...")) { g_pendingAdd = {t}; g_openNew = true; }
         ImGui::EndMenu();
     }
-    if (!t.local && t.uri.rfind("spotify:track:", 0) == 0 && ImGui::MenuItem("Copy Spotify link"))
-        ImGui::SetClipboardText(("https://open.spotify.com/track/" + t.uri.substr(14)).c_str());
+    if (ImGui::BeginMenu("Copy")) { copyItems(t); ImGui::EndMenu(); }
     if (l.own && ImGui::MenuItem("Remove from this playlist")) removeAt = i;
     if (isExtra(l.uri, t.uri) && ImGui::MenuItem("Remove from this playlist (in Glass only)")) {
         auto& ex = g_extras[l.uri];
@@ -7154,17 +7243,26 @@ static void trackTable(List& l, const char* filter) {
     ImGui::PopStyleVar();
 }
 
+static void copyItems(const Track& t) {  // entrées « copier » d'un clic droit sur un titre
+    auto item = [](const char* name, const std::string& text) { if (!text.empty() && ImGui::MenuItem(name)) { ImGui::SetClipboardText(text.c_str()); g_status = "Copied: " + text; } };
+    item("Song and artist", t.artist.empty() ? t.title : t.title + " - " + t.artist);
+    item("Song", t.title);
+    item("Artist", t.artist);
+    if (!t.local && t.uri.rfind("spotify:track:", 0) == 0) item("Spotify link", "https://open.spotify.com/track/" + t.uri.substr(14));
+}
+
 static void queueView() {
     ImGui::PushFont(g_bold, 34); ImGui::TextUnformatted("Queue"); ImGui::PopFont();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    auto row = [&](const Track& t, const char* id, bool playing) {
+    auto row = [&](const Track& t, const char* id, bool playing, bool smart = false) {
         ImGui::PushID(id);
         ImVec2 p = ImGui::GetCursorScreenPos();
         float w = ImGui::GetContentRegionAvail().x, h = 52 * S;
         bool dbl = ImGui::Selectable("##q", playing, ImGuiSelectableFlags_AllowDoubleClick, {w - 40 * S, h}) && ImGui::IsMouseDoubleClicked(0);
+        if (ImGui::BeginPopupContextItem("copy")) { ImGui::TextDisabled("Copy"); copyItems(t); ImGui::EndPopup(); }
         coverAt(dl, t.image, "", p + ImVec2{4 * S, 6 * S}, 40 * S, 6 * S);
         textAt(dl, p + ImVec2{56 * S, 7 * S}, w - 110 * S, playing ? accU() : col(1, 1, 1, 0.95f), t.title);
-        textAt(dl, p + ImVec2{56 * S, 27 * S}, w - 110 * S, col(1, 1, 1, 0.55f), t.artist);
+        textAt(dl, p + ImVec2{56 * S, 27 * S}, w - 110 * S, smart ? accU() : col(1, 1, 1, 0.55f), smart ? u8"Suggested · " + t.artist : t.artist);
         ImGui::PopID();
         return dbl;
     };
@@ -7182,11 +7280,10 @@ static void queueView() {
     List* l = findList(g_plUri);
     if (l && !g_order.empty()) {
         ImGui::Spacing(); ImGui::TextDisabled("NEXT IN \"%s\"", l->name.c_str());
-        for (int k = 1; k <= 30 && k < (int)g_order.size(); k++) {
-            int pos = (g_pos + k) % (int)g_order.size();
-            if (g_order[pos] >= (int)l->tracks.size()) continue;
-            std::string id = "n" + std::to_string(k);
-            if (row(l->tracks[g_order[pos]], id.c_str(), false)) { playPos(pos); break; }
+        int k = 0;
+        for (auto& x : nextUp(30)) {
+            std::string id = "n" + std::to_string(++k);
+            if (row(*x.t, id.c_str(), false, x.pos < 0)) { if (x.pos < 0) playSmart(-1 - x.pos); else playPos(x.pos); break; }
         }
     }
 }
@@ -8116,7 +8213,8 @@ static void mainView() {
         ImGui::SetItemTooltip("%s", tip);
         return r;
     };
-    if (btn("shuf", I_SHUFFLE, g_shuffle, "Shuffle")) toggleShuffle();
+    ImGui::SetCursorScreenPos(q + ImVec2{bx, 153 * S}); bx += 42 * S;
+    if (shuffleBtn("shuf", 36 * S)) toggleShuffle();
     if (btn("edit", I_EDIT, false, "Customize (name, cover)")) { g_editUri = l->uri; g_openPerso = true; }
     if (btn("qadd", I_QUEUE, false, "Add all to queue")) { for (auto& t : l->tracks) g_queue.push_back(t); g_status = "Added to queue"; }
     if (!local && btn("dl", I_DOWNLOAD, g_dlRunning, g_dlRunning ? "Downloading (see top)" : "Download for offline listening")) downloadAll(*l);
@@ -8188,6 +8286,7 @@ static void playerBar() {
         textAt(dl, {o.x + cs + 14 * S, cy + 2 * S}, tw, col(1, 1, 1, 0.6f), t->artist);
         ImGui::SetCursorScreenPos({o.x, cy - cs / 2});
         if (ImGui::InvisibleButton("##now", {cs + tw, cs})) { if (findList(g_plUri)) g_view = g_plUri; g_lyricsOpen = false; }
+        if (ImGui::BeginPopupContextItem("copy")) { ImGui::TextDisabled("Copy"); copyItems(*t); ImGui::EndPopup(); }
         ImGui::SetCursorScreenPos({o.x + cs + 14 * S + tw + 6 * S, cy - 17 * S});
         bool fav = isFav(t->uri);
         if (iconBtn("fav", fav ? I_HEART : I_HEART_O, 34 * S, fav)) toggleFav(*t);
@@ -8199,7 +8298,7 @@ static void playerBar() {
     float bs = 36 * S, ps = 44 * S, gap = 12 * S, row = bs * 4 + ps + gap * 4;
     float bx = cx + (cw - row) * 0.5f, by = o.y + 2 * S;
     ImGui::SetCursorScreenPos({bx, by + (ps - bs) / 2});
-    if (iconBtn("shuffle", I_SHUFFLE, bs, g_shuffle)) toggleShuffle();
+    if (shuffleBtn("shuffle", bs)) toggleShuffle();
     ImGui::SetCursorScreenPos({bx + (bs + gap), by + (ps - bs) / 2});
     if (iconBtn("prev", I_PREV, bs)) { if (posMs() > 3000) seekMs(0); else step(-1); }
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 2, by});
@@ -8528,7 +8627,7 @@ static void fullPlayer(ImGuiViewport* vp) {
 
     float ps = 66 * S, bs = 44 * S, gap = 18 * S, row = bs * 4 + ps + gap * 4, bx = cx - row / 2, by = py + 44 * S;
     ImGui::SetCursorScreenPos({bx, by + (ps - bs) / 2});
-    if (iconBtn("fshuf", I_SHUFFLE, bs, g_shuffle)) toggleShuffle();
+    if (shuffleBtn("fshuf", bs)) toggleShuffle();
     ImGui::SetCursorScreenPos({bx + bs + gap, by + (ps - bs) / 2});
     if (iconBtn("fprev", I_PREV, bs)) { if (posMs() > 3000) seekMs(0); else step(-1); }
     ImGui::SetCursorScreenPos({bx + (bs + gap) * 2, by});
@@ -8706,7 +8805,8 @@ static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx te
         {isPlaying() ? "Pause" : "Play", "stop resume", isPlaying() ? I_PAUSE : I_PLAY, [] { togglePlay(); }},
         {"Next song", "skip", I_NEXT, [] { step(1); }},
         {"Previous song", "back", I_PREV, [] { step(-1); }},
-        {"Shuffle", "random", I_SHUFFLE, [] { toggleShuffle(); }},
+        {"Shuffle", "random", I_SHUFFLE, [] { setShuffle(g_set.shuffle == 1 ? 0 : 1); }},
+        {"Smart shuffle", "random suggestions recommended", I_SHUFFLE, [] { setShuffle(g_set.shuffle == 2 ? 0 : 2); }},
         {"Undo", "restore deleted removed cancel", I_BACK, [] { undoLast(); }},
         {g_set.vinyl ? "Vinyl mode: off" : "Vinyl mode: on", "record disc turntable full screen", I_NOTE, [] { g_set.vinyl = !g_set.vinyl; saveSettings(); if (g_set.vinyl && !g_full) toggleFull(); }},
         {"Like this song", "favorite heart", I_HEART, [] { if (g_has) toggleFav(g_cur); }},
