@@ -66,7 +66,7 @@ struct Settings {
     std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
     int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
     bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
-    int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso)
+    int asciiChars = 0, asciiColor = 0;          // fonds ASCII : caractères (0 ASCII, 1 katakana, 2 binaire, 3 blocs) ; couleur (0 accent, 1 de l'effet, 2 blanc, 3 perso, 4 les deux couleurs de la pochette)
     float asciiSize = 1, asciiSpeed = 1, asciiAlpha = 1, asciiCustom[3] = {1, 1, 1};
     int seenVersion = 0;                         // dernière version dont les nouveautés ont été montrées
     bool apple = false;                          // compte Apple Music connecté (page music.apple.com lancée au démarrage)
@@ -244,7 +244,7 @@ static void loadSettings() {
     auto get = [&](const char* k, auto& v) { if (j.contains(k) && !j[k].is_null()) try { v = j[k].get<std::decay_t<decltype(v)>>(); } catch (...) {} };
     get("asciiChars", s.asciiChars); get("asciiColor", s.asciiColor); get("asciiSize", s.asciiSize); get("asciiSpeed", s.asciiSpeed); get("asciiAlpha", s.asciiAlpha);
     if (j.contains("asciiCustom") && j["asciiCustom"].is_array() && j["asciiCustom"].size() == 3) for (int i = 0; i < 3; i++) s.asciiCustom[i] = j["asciiCustom"][i].get<float>();
-    s.asciiChars = std::clamp(s.asciiChars, 0, 3); s.asciiColor = std::clamp(s.asciiColor, 0, 3);
+    s.asciiChars = std::clamp(s.asciiChars, 0, 3); s.asciiColor = std::clamp(s.asciiColor, 0, 4);
     s.asciiSize = std::clamp(s.asciiSize, 0.5f, 2.f); s.asciiSpeed = std::clamp(s.asciiSpeed, 0.f, 3.f); s.asciiAlpha = std::clamp(s.asciiAlpha, 0.1f, 1.f);
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
@@ -2634,7 +2634,7 @@ static void startApple() {
 
 // ---------- images (pochettes, fond flouté) ----------
 // Couleurs d'une pochette (calculées sur sa version floutée) : 4 coins + la plus vive.
-struct Palette { ImVec4 c[4], vivid; };
+struct Palette { ImVec4 c[4], vivid, duo[2]; };  // duo : les deux teintes dominantes
 struct TexJob { std::string key, src; int size; bool blur; };
 struct TexReady { std::string key, src; std::vector<uint8_t> px; int w = 0, h = 0; bool blur = false, clear = false; Palette pal{}; };
 static std::deque<TexJob> g_jobs;
@@ -2678,6 +2678,40 @@ static Palette palette(const std::vector<uint8_t>& px, int tw, int th) {
     return pal;
 }
 
+// Les deux teintes qui dominent une pochette (avant le flou, qui les mélangerait) : rose et bleu, par exemple.
+static void duoColors(const std::vector<uint8_t>& px, ImVec4 out[2]) {
+    const int N = 24;
+    float w[N] = {}, rgb[N][3] = {}, total = 0;
+    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+        float r = px[i] / 255.f, g = px[i + 1] / 255.f, b = px[i + 2] / 255.f, h, s, v;
+        ImGui::ColorConvertRGBtoHSV(r, g, b, h, s, v);
+        if (s < 0.2f || v < 0.15f) continue;  // gris et noir : pas une teinte
+        int k = std::min(N - 1, (int)(h * N));
+        float q = s * v;
+        w[k] += q; rgb[k][0] += r * q; rgb[k][1] += g * q; rgb[k][2] += b * q; total += q;
+    }
+    out[0] = {1, 1, 1, 1}; out[1] = {0.6f, 0.6f, 0.65f, 1};
+    if (total < px.size() / 4 * 0.01f) return;  // pochette en noir et blanc
+    auto sum = [&](int k) { return w[(k + N - 1) % N] + w[k] + w[(k + 1) % N]; };
+    auto pick = [&](int k) {  // moyenne de la teinte et de ses voisines, assez vive pour se voir sur le noir
+        float c[3] = {}, h, s, v, t = std::max(sum(k), 1e-6f);
+        for (int d = -1; d <= 1; d++) for (int j = 0; j < 3; j++) c[j] += rgb[(k + d + N) % N][j] / t;
+        ImGui::ColorConvertRGBtoHSV(c[0], c[1], c[2], h, s, v);
+        ImVec4 o{0, 0, 0, 1};
+        ImGui::ColorConvertHSVtoRGB(h, std::clamp(s * 1.1f, 0.35f, 0.95f), std::max(v, 0.9f), o.x, o.y, o.z);
+        return o;
+    };
+    int a = 0, b = -1;
+    for (int k = 1; k < N; k++) if (sum(k) > sum(a)) a = k;
+    for (int k = 0; k < N; k++) {
+        int d = std::abs(k - a);
+        if (std::min(d, N - d) >= 3 && (b < 0 || sum(k) > sum(b))) b = k;  // au moins 45° d'écart
+    }
+    out[0] = pick(a);
+    if (sum(b) > sum(a) * 0.06f) out[1] = pick(b);
+    else out[1] = {out[0].x * 0.45f + 0.5f, out[0].y * 0.45f + 0.5f, out[0].z * 0.45f + 0.5f, 1};  // une seule teinte : sa version pâle
+}
+
 // Coupe le bord transparent d'une image (logo, icône PNG) : sinon le fond se voit autour, en second carré.
 static bool cropClear(std::vector<uint8_t>& px, int& w, int& h) {  // true : il reste de la transparence (coins arrondis)
     int x0 = w, y0 = h, x1 = -1, y1 = -1;
@@ -2704,8 +2738,11 @@ static void texWorker() {
         if (!plat::decodeImage(j.src, j.size, r.px, r.w, r.h)) r.px.clear();
         else if (!j.blur) r.clear = cropClear(r.px, r.w, r.h);
         else if (j.blur) {
+            ImVec4 duo[2];
+            duoColors(r.px, duo);
             boxBlur(r.px, r.w, r.h, std::max(2, std::max(r.w, r.h) / 14));
             r.pal = palette(r.px, r.w, r.h);
+            std::copy(duo, duo + 2, r.pal.duo);
         }
         { std::lock_guard lk(g_mx); g_texReady.push_back(std::move(r)); }
         wake();
@@ -3561,7 +3598,23 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     static float spec[16];
     static bool live = false;
     static double tAcc = 0, tLast = 0;
+    static ImVec4 duo[2] = {{1, 1, 1, 1}, {0.6f, 0.6f, 0.65f, 1}};  // couleurs de la pochette, qui glissent d'un titre à l'autre
+    bool album = g_set.asciiColor == 4;
     if (now() - tLast > 0.004) {
+        if (album) {
+            ImVec4 to[2] = {acc(), {acc().x * 0.45f + 0.5f, acc().y * 0.45f + 0.5f, acc().z * 0.45f + 0.5f, 1}};  // rien en lecture : l'accent
+            if (g_has) {
+                tex(g_cur.image, 64, true);
+                auto it = g_pal.find(g_cur.image);
+                std::copy(it != g_pal.end() ? it->second.duo : duo, (it != g_pal.end() ? it->second.duo : duo) + 2, to);
+            }
+            float k = g_set.animations ? (float)std::clamp((now() - tLast) * 3, 0.0, 1.0) : 1.f;
+            for (int i = 0; i < 2; i++) {
+                float d = std::fabs(to[i].x - duo[i].x) + std::fabs(to[i].y - duo[i].y) + std::fabs(to[i].z - duo[i].z);
+                if (d < 0.01f) duo[i] = to[i];
+                else { duo[i] = {duo[i].x + (to[i].x - duo[i].x) * k, duo[i].y + (to[i].y - duo[i].y) * k, duo[i].z + (to[i].z - duo[i].z) * k, 1}; g_anim = true; }
+            }
+        }
         live = g_set.asciiReact && plat::audioSpectrum(spec, 16);
         if (!live) for (float& v : spec) v *= 0.9f;
         double tn = now(), dt = std::clamp(tn - tLast, 0.0, 0.1);
@@ -3584,10 +3637,21 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     if (g_set.asciiColor == 1) { h0 = effHue[kind % 21]; sa = 0.75f; }
     else if (g_set.asciiColor == 2) sa = 0;
     else if (g_set.asciiColor == 3) { ImGui::ColorConvertRGBtoHSV(g_set.asciiCustom[0], g_set.asciiCustom[1], g_set.asciiCustom[2], h0, s0, v0); sa = std::min(s0, 0.8f); }
-    dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
+    else if (album) { h0 = 0; sa = 0.8f; }  // la teinte est remplacée dans tint2
+    if (album) dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(scale(duo[0], 0.07f)), ImGui::GetColorU32(scale(duo[1], 0.07f)), ImGui::GetColorU32(scale(duo[0], 0.04f)), ImGui::GetColorU32(scale(duo[1], 0.04f)));
+    else dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
                                 ImGui::GetColorU32(hsv(h0, sa, 0.03f)), ImGui::GetColorU32(hsv(h0, sa, 0.04f)));
+    float part = -1;  // couleurs de l'album : 0 la première, 1 la seconde, -1 de grandes nappes qui passent de l'une à l'autre
+    auto tint2 = [&](int x, int y, ImVec4 c) {
+        if (!album || kind == 20) return c;  // pochette : elle a déjà ses vraies couleurs
+        float mx = std::max({c.x, c.y, c.z}), mn = std::min({c.x, c.y, c.z}), sat = mx > 0 ? std::min(1.f, (mx - mn) / mx * 1.4f) : 0, m = part;
+        if (m < 0) m = std::clamp(0.5f + 1.3f * sinf((float)x / cols * 5 + 1.2f * sinf((float)y / rows * 4 + t * 0.2f) + t * 0.12f), 0.f, 1.f);
+        auto ch = [&](float p, float q) { return mx * (1 - sat + sat * (p + (q - p) * m)); };  // garde la lumière du dessin, change la teinte
+        return ImVec4{ch(duo[0].x, duo[1].x), ch(duo[0].y, duo[1].y), ch(duo[0].z, duo[1].z), c.w};
+    };
     auto put = [&](int x, int y, char c, ImVec4 col) {
         if (c == ' ' || col.w <= 0.02f) return;
+        col = tint2(x, y, col);
         col.w = std::min(1.f, col.w * g_set.asciiAlpha * (0.85f + 0.4f * bass));
         char s2[4] = {c, 0, 0, 0};
         int n = 1;
@@ -3598,6 +3662,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + n);
     };
     auto putU = [&](int x, int y, unsigned cp, ImVec4 col) {  // caractère Unicode sur 3 octets (katakana)
+        col = tint2(x, y, col);
         col.w *= g_set.asciiAlpha;
         char u[3] = {(char)(0xE0 | (cp >> 12)), (char)(0x80 | ((cp >> 6) & 63)), (char)(0x80 | (cp & 63))};
         dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), u, u + 3);
@@ -3634,6 +3699,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             return v * (0.75f + 0.25f * hash2((int)(rr * 70), 3)) * (0.85f + 0.15f * sinf(ang * 9 + t * 1.6f + rr * 20));  // grain qui tourne
         };
         for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            part = -1;
             float dx = (x + 0.5f) * cw - pc.x, dy = (y + 0.5f) * chh - pc.y;
             float rx = dx * ct + dy * st, ry = -dx * st + dy * ct;  // repère des anneaux
             float rr = sqrtf(rx * rx + (ry / flat) * (ry / flat)) / R, d2 = (dx * dx + dy * dy) / (R * R);
@@ -3643,10 +3709,13 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
                 bool shade = ry < 0 && dx * lx + dy * ly < 0 && fabsf(dx * ly - dy * lx) / 0.725f < R;  // ombre de la planète, du côté opposé à la lumière
                 float v = ring * (shade ? 0.3f : 1);
                 ImVec4 c = hsv(h0, sa * 0.35f, 0.45f + 0.55f * v); c.w = 0.3f + 0.65f * v;
+                if (album) { c = hsv(h0, sa, 0.45f + 0.55f * v); c.w = 0.3f + 0.65f * v; }
+                part = 1;  // anneaux d'une couleur, planète de l'autre
                 put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
                 continue;
             }
-            if (inPlanet) {  // sphère éclairée, bandes de nuages qui dérivent, ombre des anneaux
+            if (inPlanet) {
+                part = 0;  // sphère éclairée, bandes de nuages qui dérivent, ombre des anneaux
                 float nx = dx / R, ny = dy / R, nz = sqrtf(1 - d2);
                 float lum = std::max(0.f, nx * lx + ny * ly + nz * lz);
                 float lat = ry / R, band = 0.78f + 0.22f * sinf(lat * 15 + 1.7f * fbm(rx / R * 1.5f + t * 0.15f, lat * 3));
@@ -3680,6 +3749,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             float n = fbm(x * 0.04f + t * 0.02f, y * 0.07f - t * 0.015f), d = std::clamp((n - 0.5f) * 2.2f, 0.f, 1.f);  // poussière d'étoiles, discrète
             if (d > 0) { ImVec4 c = hsv(h0, sa * 0.8f, 0.3f + 0.4f * d); c.w = 0.12f + 0.3f * d; put(x, y, ramp[1 + (int)(d * 3)], c); }
         }
+        part = 1;
         {   // lune en orbite dans le plan des anneaux, cachée quand elle passe derrière la planète
             float om = t * 0.35f, mr = R * 0.16f;
             float ox = cosf(om) * R * 2.7f, oy = sinf(om) * R * 2.7f * flat;
@@ -3693,6 +3763,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
                     ImVec4 c = hsv(h0, sa * 0.2f, v); put(x, y, v > 0.7f ? '@' : '%', c);
                 }
         }
+        part = -1;
         meteors(2);
     } else if (kind == 1) {  // champ d'étoiles qui viennent vers toi
         float cx = cols / 2.f, cy = rows / 2.f;
@@ -4129,7 +4200,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             float W = b.x - a.x, H = b.y - a.y, M = std::max(W, H);
             float z = 1.06f + 0.05f * sinf(t * 0.13f) + 0.04f * bass;  // zoom lent + pulse sur les basses
             float pu = 0.03f * sinf(t * 0.09f), pv = 0.03f * cosf(t * 0.07f);
-            bool real = g_set.asciiColor <= 1;  // accent ou « couleurs de l'effet » : les vraies couleurs de la pochette
+            bool real = g_set.asciiColor <= 1 || album;  // accent, album ou « couleurs de l'effet » : les vraies couleurs de la pochette
             for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
                 float u = 0.5f + pu + ((x + 0.5f) * cw - W * 0.5f) / (M * z), v = 0.5f + pv + ((y + 0.5f) * chh - H * 0.5f) / (M * z);
                 if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
@@ -5855,7 +5926,7 @@ static void settingsView() {
         label("Characters");
         changed |= ImGui::Combo("##ach", &g_set.asciiChars, "ASCII\0Katakana\0Binary\0Blocks\0");
         label("Color");
-        changed |= ImGui::Combo("##acol", &g_set.asciiColor, "Theme accent\0Effect colors\0White\0Custom\0");
+        changed |= ImGui::Combo("##acol", &g_set.asciiColor, "Theme accent\0Effect colors\0White\0Custom\0Album colors\0");
         if (g_set.asciiColor == 3) { ImGui::SameLine(); changed |= colorPick("acust", g_set.asciiCustom); }
         label("Character size");
         { int v = (int)lroundf(g_set.asciiSize * 100); if (ImGui::SliderInt("##asz", &v, 50, 200, "%d %%")) { g_set.asciiSize = v / 100.f; changed = true; } }
