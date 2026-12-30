@@ -46,10 +46,10 @@ void audioRate(float r);
 void audioFade(double s);  // fondu enchaîné : le son en cours s'éteint en s secondes pendant que le prochain audioPlay monte
 
 // Discord (statut « Écoute ») : connexion locale à l'application Discord
-bool ipcOpen();  // false si Discord n'est pas lancé
-bool ipcWrite(const void* p, size_t n);
-bool ipcRead(void* p, size_t n);  // n octets exactement
-void ipcClose();
+bool ipcOpen(int i);  // i : 0 à 9, un par Discord ouvert ; false s'il n'y en a pas à ce numéro
+bool ipcWrite(int i, const void* p, size_t n);
+bool ipcRead(int i, void* p, size_t n);  // n octets exactement
+void ipcClose(int i);
 
 // lecteurs officiels dans des pages web invisibles ; leurs messages vont à app::onWeb
 // id 0 = Spotify (page locale html), id 1 = Apple Music (url + script injecté dans la page)

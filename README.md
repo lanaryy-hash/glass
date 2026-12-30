@@ -36,6 +36,7 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **Custom radios** — the RADIO section (+): from a song, an artist and/or a style. Or right-click a song or a playlist > *Start radio*. Radios never end: new songs are added before the last one. Songs are picked with Deezer's public catalog and played on Spotify (or Apple Music) when found.
 - **Copy to Spotify** — right-click any playlist (YouTube, SoundCloud, Glass…) to recreate it on your Spotify account.
 - **Stats and Wrapped** — top artists, songs, genre, listening streak, biggest day, new artists, listening hours. *Your Wrapped*: a full-screen animated story of your year, with your songs playing along.
+- **Listening calendar** — in Stats, one square per day over the last year, brighter when you listened a lot; click a day to see (and play) its songs.
 - **Share cards** — right-click a song > *Share card*, or *Share* at the end of the Wrapped: an image in your theme colors, copied to the clipboard and saved in Pictures/Glass.
 - **Lyrics** (Ctrl+L) — synced lyrics from Spotify, then LRCLIB, then the shared [glass-lyrics](https://github.com/lanaryy-hash/glass-lyrics) database. A local AI (whisper.cpp) aligns lyrics to the actual audio and writes missing ones.
 - **Lyrics animations** — the sung line can be a karaoke fill, a typewriter, a wave, a glitch, neon or letters rising into place (Settings > Lyrics). **Translation**: each line translated underneath, in the language you pick.
@@ -50,12 +51,15 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **ASCII art backgrounds** — Settings > Background > *ASCII art*: 21 animated styles by theme — Music (Cover: your song's cover drawn in characters, Equalizer), Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (DNA, the spinning Donut, Plasma). On Windows they react to the music your PC plays (pulse on the bass, faster when it's loud; the Equalizer shows the real spectrum). Pick the characters (ASCII, Katakana, Binary, Blocks), the color (including *Album colors*: the two main colors of the cover), size, speed and intensity. Shown behind the lyrics in full screen. On Windows, also as an **animated desktop wallpaper** behind your icons.
 - **Covers** — right-click a song or playlist > *Change cover*, with a search on [COV](https://covers.musichoarders.xyz).
 - **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
-- **Discord** — "Listening to" status on your profile.
+- **Discord** — "Listening to" status on your profile, with a *Get Glass* button and, if you turn it on, the lyrics line being sung. When the sound comes from Spotify, Discord shows Spotify; Settings > Playback > *Glass instead of Spotify* shows Glass (also turn off the Spotify status in Discord > Settings > Connected apps). Works with several Discord apps open at once.
 - **Notifications** — on song change (when Glass isn't in front), with the cover; on Windows also Previous / Pause / Next buttons. Song and cover in the Windows media overlay.
+- **Vinyl mode** — in full screen, the cover becomes a spinning record with a tonearm that follows the song; the record is swapped on each new song.
+- **Day and night themes** — Settings > Themes: one theme for the day, another for the night, switched at the hours you choose.
+- **Undo** (Ctrl+Z) — brings back a removed song, a deleted playlist, a cleared queue or a deleted theme.
 - **Full backup** — Settings > Window and system: one file with your settings, playlists, themes, lyrics and listening history, to get everything back on another computer (accounts and music files not included).
 - **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, tray icon, start with Windows.
 
-Shortcuts: Space, Ctrl+arrows, Ctrl+K (quick search), Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
+Shortcuts: Space, Ctrl+arrows, Ctrl+K (quick search), Ctrl+Z (undo), Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.
 
 ## Performance
 

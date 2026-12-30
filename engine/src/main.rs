@@ -1,7 +1,7 @@
 // glass-engine : bibliothèque Spotify (via librespot, ta session) + paroles, pour Glass (C++).
 // + jeton et Web API (app développeur de l utilisateur) pour le lecteur web Spotify intégré à Glass.
 // Protocole : une ligne JSON par message. stdin = commandes {"cmd":..}, stdout = événements {"ev":..}.
-use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};
+use std::{path::PathBuf, sync::{atomic::{AtomicU32, Ordering::Relaxed}, Arc}, time::{Duration, Instant}};
 
 use futures::{stream, StreamExt};
 use http::{header::{ACCEPT, CONTENT_TYPE}, HeaderMap, HeaderValue, Method};
@@ -9,16 +9,28 @@ use librespot_core::{
     authentication::Credentials, cache::Cache, config::SessionConfig, session::Session, SpotifyUri,
 };
 use librespot_metadata::{image::ImageSize, Album, Lyrics, Metadata, Playlist, Track};
-use librespot_oauth::OAuthClientBuilder;
+use librespot_oauth::{OAuthClientBuilder, OAuthToken};
 use librespot_protocol::playlist4_external::SelectedListContent;
 use protobuf::Message;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const SCOPES: &[&str] = &[
     "streaming", "playlist-read", "playlist-read-private", "playlist-read-collaborative",
     "user-library-read", "user-read-private", "user-read-email",
 ];
+
+// Page de connexion dans le navigateur. Dans son propre thread : la bibliothèque attend la réponse en bloquant,
+// ce qui figeait tout le moteur tant que la page n'était pas validée (ou si elle était fermée).
+async fn sign_in(client_id: String, redirect: &'static str, scopes: &'static [&'static str], done: &'static str) -> Result<OAuthToken, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let r = OAuthClientBuilder::new(&client_id, redirect, scopes.to_vec()).open_in_browser().with_custom_message(done).build()
+            .and_then(|c| c.get_access_token()).map_err(|e| e.to_string());
+        let _ = tx.send(r);
+    });
+    rx.await.unwrap_or_else(|_| Err("interrupted".into()))
+}
 
 fn emit(v: Value) {
     println!("{v}");
@@ -265,10 +277,14 @@ const WEB_SCOPES: &[&str] = &[
     "playlist-modify-public", "playlist-modify-private", "user-library-modify",  // tes playlists et tes titres likés
 ];
 
-struct Auth { client_id: String, refresh: String, access: String, expires: Instant }
+struct Auth { client_id: String, refresh: String, access: String, expires: Instant, edit: bool }  // edit : a le droit de modifier playlists et likes
+
+fn can_edit(t: &OAuthToken) -> bool {
+    ["playlist-modify-public", "playlist-modify-private", "user-library-modify"].iter().all(|s| t.scopes.iter().any(|x| x == s))
+}
 
 #[derive(Clone)]
-struct Web { auth: Arc<tokio::sync::Mutex<Option<Auth>>>, http: reqwest::Client, dir: PathBuf }
+struct Web { auth: Arc<tokio::sync::Mutex<Option<Auth>>>, http: reqwest::Client, dir: PathBuf, signing: Arc<AtomicU32> }  // signing : numéro de la page de connexion ouverte, 0 = aucune
 
 impl Web {
     fn save(&self, a: &Auth) {
@@ -278,8 +294,40 @@ impl Web {
     async fn refresh(&self, cid: &str, rt: &str) -> Result<Auth, String> {
         let c = OAuthClientBuilder::new(cid, WEB_REDIRECT, WEB_SCOPES.to_vec()).build().map_err(|e| e.to_string())?;
         let t = c.refresh_token_async(rt).await.map_err(|e| e.to_string())?;
+        let edit = can_edit(&t);
         let refresh = if t.refresh_token.is_empty() { rt.to_string() } else { t.refresh_token };
-        Ok(Auth { client_id: cid.into(), refresh, access: t.access_token, expires: t.expires_at })
+        Ok(Auth { client_id: cid.into(), refresh, access: t.access_token, expires: t.expires_at, edit })
+    }
+
+    // Client ID et jeton gardés ; après « Log out » il ne reste que le Client ID, pour ne pas avoir à le recoller.
+    fn saved(&self) -> (String, String) {
+        let v: Value = std::fs::read_to_string(self.dir.join("webapi.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        (v["client_id"].as_str().unwrap_or("").into(), v["refresh_token"].as_str().unwrap_or("").into())
+    }
+
+    async fn connected(&self, a: Auth) {
+        self.save(&a);
+        let edit = a.edit;
+        *self.auth.lock().await = Some(a);
+        emit(json!({"ev": "web", "ok": true, "known": true, "edit": edit}));
+    }
+
+    async fn sign_in(&self, cid: String) {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let me = NEXT.fetch_add(1, Relaxed);
+        if self.signing.swap(me, Relaxed) != 0 {  // une page attend déjà (fermée sans répondre ?) : on libère son port
+            if let Ok(mut s) = tokio::net::TcpStream::connect("127.0.0.1:5589").await {
+                let _ = s.write_all(b"GET / HTTP/1.1\r\n\r\n").await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), s.read_to_end(&mut Vec::new())).await;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let r = sign_in(cid.clone(), WEB_REDIRECT, WEB_SCOPES, "Glass is connected to Spotify! You can close this page.").await;
+        if self.signing.compare_exchange(me, 0, Relaxed, Relaxed).is_err() { return; }  // remplacée par une page plus récente
+        match r {
+            Ok(t) => { let edit = can_edit(&t); self.connected(Auth { client_id: cid, refresh: t.refresh_token, access: t.access_token, expires: t.expires_at, edit }).await }
+            Err(e) => emit(json!({"ev": "web", "ok": self.auth.lock().await.is_some(), "known": !self.saved().0.is_empty(), "msg": format!("Sign-in refused: {e}")})),
+        }
     }
 
     async fn token(&self) -> Result<String, String> {
@@ -317,22 +365,24 @@ async fn main() {
     let cache = Cache::new(Some(&dir), None, None, None).ok();
     let config = SessionConfig::default();
 
+    // Commandes lues dès le début : Glass fermé (ou déconnecté) pendant la page de connexion arrête aussi le moteur
+    let (tx, mut cmds) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        while let Ok(Some(l)) = lines.next_line().await { let _ = tx.send(l); }
+        std::process::exit(0);  // stdin fermé = Glass s'est fermé
+    });
+
+    let mut fresh = false;  // connexion faite à l'instant dans le navigateur
     let mut creds = cache.as_ref().and_then(Cache::credentials);
     let session = loop {
         let c = match creds.take() {
             Some(c) => c,
             None => {
-                emit(json!({"ev": "status", "msg": "Sign in to Spotify in the page that just opened"}));
-                let client = OAuthClientBuilder::new(&config.client_id, "http://127.0.0.1:5588/login", SCOPES.to_vec())
-                    .open_in_browser()
-                    .with_custom_message("Connected! You can close this page and go back to Glass.")
-                    .build();
-                match client {
-                    Ok(c) => match c.get_access_token_async().await {
-                        Ok(t) => Credentials::with_access_token(t.access_token),
-                        Err(e) => { emit(json!({"ev": "error", "msg": format!("Sign-in refused: {e}")})); return; }
-                    },
-                    Err(e) => { emit(json!({"ev": "error", "msg": e.to_string()})); return; }
+                emit(json!({"ev": "status", "msg": "Sign in to Spotify in the page that just opened", "login": true}));
+                match sign_in(config.client_id.clone(), "http://127.0.0.1:5588/login", SCOPES, "Connected! You can close this page and go back to Glass.").await {
+                    Ok(t) => { fresh = true; Credentials::with_access_token(t.access_token) }
+                    Err(e) => { emit(json!({"ev": "error", "msg": format!("Sign-in refused: {e}")})); std::process::exit(1); }
                 }
             }
         };
@@ -347,23 +397,29 @@ async fn main() {
     tokio::spawn(load_library(session.clone()));
 
     let http = reqwest::Client::new();
-    let web = Web { auth: Default::default(), http: http.clone(), dir: dir.clone() };
+    let web = Web { auth: Default::default(), http: http.clone(), dir: dir.clone(), signing: Default::default() };
     {
         let web = web.clone();
         tokio::spawn(async move {
-            let saved = std::fs::read_to_string(web.dir.join("webapi.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-            match saved {
-                Some(v) => match web.refresh(v["client_id"].as_str().unwrap_or(""), v["refresh_token"].as_str().unwrap_or("")).await {
-                    Ok(a) => { web.save(&a); *web.auth.lock().await = Some(a); emit(json!({"ev": "web", "ok": true})); }
-                    Err(e) => emit(json!({"ev": "web", "ok": false, "msg": format!("Spotify reconnect: {e}")})),
-                },
-                None => emit(json!({"ev": "web", "ok": false})),
+            let (cid, rt) = web.saved();
+            let mut msg = Value::Null;
+            if !rt.is_empty() {
+                match web.refresh(&cid, &rt).await {
+                    Ok(a) => return web.connected(a).await,
+                    Err(e) => msg = format!("Spotify reconnect: {e}").into(),
+                }
             }
+            let mut ev = json!({"ev": "web", "ok": false, "known": !cid.is_empty()});
+            if fresh && !cid.is_empty() {  // tu viens de te connecter : la 2e autorisation (lecteur, modifications) s'enchaîne toute seule
+                emit(ev);
+                return web.sign_in(cid).await;
+            }
+            if !msg.is_null() { ev["msg"] = msg; }
+            emit(ev);
         });
     }
 
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    while let Some(line) = cmds.recv().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         match v["cmd"].as_str().unwrap_or("") {
@@ -410,26 +466,10 @@ async fn main() {
             }
             "webauth" => {
                 let (web, mut cid) = (web.clone(), s("client_id"));
-                tokio::spawn(async move {
-                    if cid.is_empty() {  // reconnexion (nouvelles autorisations) avec l'app déjà enregistrée
-                        cid = web.auth.lock().await.as_ref().map(|a| a.client_id.clone()).unwrap_or_default();
-                    }
-                    let r: Result<Auth, String> = async {
-                        let c = OAuthClientBuilder::new(&cid, WEB_REDIRECT, WEB_SCOPES.to_vec())
-                            .open_in_browser()
-                            .with_custom_message("Glass is connected to Spotify! You can close this page.")
-                            .build().map_err(|e| e.to_string())?;
-                        let t = c.get_access_token_async().await.map_err(|e| e.to_string())?;
-                        Ok(Auth { client_id: cid.clone(), refresh: t.refresh_token, access: t.access_token, expires: t.expires_at })
-                    }.await;
-                    match r {
-                        Ok(a) => { web.save(&a); *web.auth.lock().await = Some(a); emit(json!({"ev": "web", "ok": true})); }
-                        Err(e) => emit(json!({"ev": "web", "ok": false, "msg": format!("Sign-in refused: {e}")})),
-                    }
-                });
+                if cid.is_empty() { cid = web.saved().0; }  // l'app déjà enregistrée
+                tokio::spawn(async move { web.sign_in(cid).await });
             }
             _ => {}
         }
     }
-    // stdin fermé = Glass s'est fermé
 }

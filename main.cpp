@@ -54,7 +54,13 @@ struct Settings {
     bool mediaKeys = true, startup = false, animations = true, showAlbum = true, tray = false, topmost = false, lyricsCenter = false, stopAtEnd = false;
     bool accentAuto = false, autoLyrics = true;  // couleur prise sur la pochette ; paroles générées si introuvables
     int fade = 0;                                // fondu enchaîné entre les titres (secondes, 0 = aucun)
+    bool discordBtn = true, discordLyrics = false;  // statut Discord : bouton « Get Glass », phrase chantée en direct
+    bool discordSp = false;                      // statut Discord aussi quand le son vient de Spotify
     bool discord = true;                         // statut « Écoute » sur Discord
+    bool vinyl = false;                          // plein écran : la pochette en disque qui tourne
+    bool dayNight = false;                       // un thème le jour, un autre la nuit (heures : dayAt, nightAt)
+    int dayAt = 8, nightAt = 20, themeSlot = -1; // themeSlot : thème déjà mis (0 nuit, 1 jour, -1 à mettre)
+    std::string dayTheme = "Glass", nightTheme = "Midnight";
     bool notifyRel = true;                       // notification quand un de tes artistes sort quelque chose
     bool notify = true;                          // notification au changement de titre, quand Glass n'est pas devant
     bool radio = true;                           // à la fin d'une liste : des titres proches
@@ -131,6 +137,8 @@ static float g_volMul = 1;              // minuterie : le son baisse doucement �
 // lecteurs officiels dans des pages web invisibles : Spotify (Web Playback SDK) et Apple Music (music.apple.com)
 static void stopWebView();
 static bool g_spFree = false;  // compte Spotify Free : bibliothèque de Spotify, son de YouTube (le lecteur officiel demande Premium)
+static bool g_spAsk = false;  // la page de connexion Spotify attend dans le navigateur
+static bool g_spKnown = false, g_spEdit = true;  // Client ID Spotify déjà enregistré / droit de modifier playlists et likes
 static bool g_webOk = false, g_sp = false, g_wvStarted = false, g_sdkReady = false, g_spPaused = true, g_spEnded = false;
 static bool g_spWeb = false, g_swStarted = false, g_swAuth = false, g_swLogin = false, g_swHint = false;  // Spotify Free : lecteur web caché (lancé, connecté, fenêtre de connexion)
 static bool g_spApple = false;                                                      // le lecteur officiel en cours est celui d'Apple
@@ -231,8 +239,8 @@ static void saveSettings() {
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
               {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
-              {"fade", s.fade}, {"discord", s.discord}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
-              {"notify", s.notify}, {"notifyRel", s.notifyRel},
+              {"fade", s.fade}, {"discord", s.discord}, {"discordSp", s.discordSp}, {"discordBtn", s.discordBtn}, {"discordLyrics", s.discordLyrics}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
+              {"notify", s.notify}, {"notifyRel", s.notifyRel}, {"vinyl", s.vinyl}, {"dayNight", s.dayNight}, {"dayAt", s.dayAt}, {"nightAt", s.nightAt}, {"themeSlot", s.themeSlot}, {"dayTheme", s.dayTheme}, {"nightTheme", s.nightTheme},
               {"eq", std::vector<float>(s.eq, s.eq + 10)}, {"eqOn", s.eqOn}, {"eqPreset", s.eqPreset}};
     std::ofstream((g_dir / "settings.json")) << j.dump(1);
 }
@@ -252,7 +260,8 @@ static void loadSettings() {
     get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
-    get("notify", s.notify); get("notifyRel", s.notifyRel);
+    get("notify", s.notify); get("notifyRel", s.notifyRel); get("discordSp", s.discordSp); get("discordBtn", s.discordBtn); get("discordLyrics", s.discordLyrics); get("vinyl", s.vinyl); get("dayNight", s.dayNight); get("dayAt", s.dayAt); get("nightAt", s.nightAt); get("themeSlot", s.themeSlot); get("dayTheme", s.dayTheme); get("nightTheme", s.nightTheme);
+    s.dayAt = std::clamp(s.dayAt, 0, 23); s.nightAt = std::clamp(s.nightAt, 0, 23);
     if (j.contains("eq") && j["eq"].is_array() && j["eq"].size() == 10)
         for (int i = 0; i < 10; i++) if (j["eq"][i].is_number()) s.eq[i] = std::clamp(j["eq"][i].get<float>(), -12.f, 12.f);
     for (int i = 0; i < 3; i++) {
@@ -435,8 +444,50 @@ static bool inList(const char* list, const std::string& uri) {
 
 static bool isFav(const std::string& uri) { return inList("glass:favoris", uri) || inList("spotify:collection", uri) || inList("soundcloud:likes", uri); }  // ou liké sur Spotify / SoundCloud
 static void scLike(const Track& t, bool on);
-static void toggleFav(const Track& t) {
+// ---------- annuler (Ctrl+Z) : les 30 dernières suppressions, chacune sait se défaire ----------
+struct Undo { std::string what; std::function<void()> back; };
+static std::vector<Undo> g_undo;
+static std::string g_undoMsg;  // message affiché en haut, enlevé au bout de quelques secondes
+static double g_undoT = 0;
+static void undoSay(const std::string& s) { g_status = g_undoMsg = s; g_undoT = now(); }
+static void pushUndo(const std::string& what, std::function<void()> back) {  // g_mx tenu
+    g_undo.push_back({what, std::move(back)});
+    if (g_undo.size() > 30) g_undo.erase(g_undo.begin());
+    undoSay(what + " (Ctrl+Z to undo)");
+}
+static void undoLast() {
+    if (g_undo.empty()) { undoSay("Nothing to undo"); return; }
+    Undo u = std::move(g_undo.back());
+    g_undo.pop_back();
+    u.back();
+    undoSay("Undone: " + u.what);
+}
+static void listChanged(List& l) {  // titres ajoutés ou retirés : on retrouve le titre en cours, on enregistre
+    if (g_plUri == l.uri) {
+        auto it = std::find_if(l.tracks.begin(), l.tracks.end(), [](const Track& x) { return x.uri == g_cur.uri; });
+        g_tr = it == l.tracks.end() ? -1 : (int)(it - l.tracks.begin());
+        g_order.resize(l.tracks.size());
+        for (int k = 0; k < (int)g_order.size(); k++) g_order[k] = k;
+        g_pos = std::max(0, g_tr);
+    }
+    if (l.uri == "local") saveLocal(); else saveMine();
+}
+static void eraseList(int index) {  // retire une playlist de Glass (annulable)
+    List l = g_lists[index];
+    g_lists.erase(g_lists.begin() + index);
+    if (l.own) saveMine(); else saveLinks();
+    pushUndo("Deleted \"" + l.name + "\"", [l, index] {
+        if (findList(l.uri)) return;
+        g_lists.insert(g_lists.begin() + std::min(index, (int)g_lists.size()), l);
+        if (l.own) saveMine(); else saveLinks();
+        g_view = l.uri; g_lyricsOpen = false;
+    });
+}
+
+static void toggleFav(const Track& t0) {
+    const Track t = t0;  // copie : t0 peut être dans la liste qu'on modifie
     bool on = !isFav(t.uri);
+    if (!on) pushUndo("Removed \"" + t.title + "\" from favorites", [t] { if (!isFav(t.uri)) toggleFav(t); });
     List *f = findList("glass:favoris"), *liked = findList("spotify:collection"), *sc = findList("soundcloud:likes");
     for (List* l : {f, liked, sc})
         if (l) l->tracks.erase(std::remove_if(l->tracks.begin(), l->tracks.end(), [&](const Track& x) { return x.uri == t.uri; }), l->tracks.end());
@@ -1045,7 +1096,7 @@ static void onEngine(const std::string& line) try {
         return;
     }
     std::string ev = jstr(j, "ev");
-    if (ev == "status" || ev == "error") g_status = jstr(j, "msg");
+    if (ev == "status" || ev == "error") { g_status = jstr(j, "msg"); g_spAsk = j.value("login", false); }
     else if (ev == "ready") {
         g_spReady = true; g_user = jstr(j, "user"); g_status.clear();
         for (auto& l : g_lists) if (l.custom) requestTracks(l);  // pour afficher leurs noms
@@ -1128,6 +1179,7 @@ static void onEngine(const std::string& line) try {
             std::none_of(g_search.tracks.begin(), g_search.tracks.end(), [&](const Track& y) { return y.uri == x.uri; })) g_search.tracks.push_back(x);
     } else if (ev == "web") {
         g_webOk = j.value("ok", false);
+        g_spKnown = j.value("known", g_spKnown); g_spEdit = j.value("edit", g_spEdit);
         if (g_webOk) send({{"cmd", "get"}, {"id", "me:product"}, {"path", "/v1/me"}});  // Premium ou Free ?
         for (auto& l : g_lists)  // radios et mix chargés avant la connexion : on les retrouve sur Spotify maintenant
             if (l.loaded && (l.uri.rfind("radio:", 0) == 0 || l.uri.rfind("mix:", 0) == 0)) spMatch(l.uri);
@@ -1141,6 +1193,7 @@ static void onEngine(const std::string& line) try {
         if (st < 200 || st >= 300) {
             g_copy.busy = false;
             std::string why = jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg");
+            if (st == 401 || st == 403) g_spEdit = false;  // fait apparaître « Allow changes »
             g_status = st == 401 || st == 403 ? "Spotify refused the copy (" + why + "): Settings > Playback > \"Allow changes\"" : "Copy to Spotify: " + why;
         } else if (step == "create") {
             std::string pid = j.contains("data") ? jstr(j["data"], "id") : "";
@@ -1161,6 +1214,7 @@ static void onEngine(const std::string& line) try {
         if (st >= 200 && st < 300) { g_status = jstr(id, "done"); return; }
         if (List* l = findList(jstr(id, "list"))) { l->requested = false; requestTracks(*l); }  // on reprend la vraie liste
         std::string why = jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg");
+        if (st == 401 || st == 403) g_spEdit = false;  // fait apparaître « Allow changes »
         g_status = st == 401 || st == 403 ? "Spotify refused (" + why + "): Settings > Playback > \"Allow changes\"" : "Spotify: " + why;
     } else if (ev == "api") {
         int st = (int)jnum(j, "status");
@@ -1194,7 +1248,10 @@ static void logout() {  // oublie le compte Spotify et redemande la connexion
     plat::engineStop();
     std::error_code ec;
     fs::remove(g_dir / "spotify-cache" / "credentials.json", ec);
-    fs::remove(g_dir / "spotify-cache" / "webapi.json", ec);
+    fs::path web = g_dir / "spotify-cache" / "webapi.json";  // on ne garde que le Client ID : pas à recoller à la prochaine connexion
+    std::string cid;
+    { std::ifstream f(web); json j = json::parse(f, nullptr, false); if (j.is_object()) cid = jstr(j, "client_id"); }
+    if (cid.empty()) fs::remove(web, ec); else std::ofstream(web) << json{{"client_id", cid}}.dump();
     g_lists.erase(std::remove_if(g_lists.begin(), g_lists.end(), [](const List& l) { return !l.custom && !l.own && l.uri != "local" && !isApple(l.uri); }), g_lists.end());
     for (auto& l : g_lists) l.requested = false;
     g_spReady = g_webOk = false; g_user.clear();
@@ -2215,7 +2272,7 @@ static void crossfade() {  // g_mx tenu
 }
 
 // ---------- statut Discord « Écoute ... » (Rich Presence) ----------
-// Pas pour le lecteur Spotify officiel : Discord affiche déjà le statut Spotify du compte.
+// Lecteur Spotify officiel : seulement si demandé (discordSp), car Discord affiche déjà le statut Spotify du compte lié.
 static const char* kDiscordApp = "1564833215842095114";  // identifiant de l'application « Glass » (portail développeurs Discord) ; vide = désactivé
 static std::string g_rpcWant = "null";  // activité voulue (JSON), envoyée par discordLoop
 static std::condition_variable g_rpcCv;
@@ -2226,28 +2283,62 @@ static std::string cut128(std::string s) {  // Discord : 2 à 128 caractères
     return s.size() < 2 ? s + "  " : s;
 }
 
+static std::map<std::string, int> g_lyrOff;  // décalage des paroles par titre (ms), gardé pendant la session
+static void ensureLyrics(const Track& t, bool ai = true);
+// Phrase chantée et la suivante (vides = rien à montrer). Discord accepte 5 changements / 20 s : on en montre deux à la fois,
+// et on change dès qu'elles sont chantées, avec 2 changements d'avance qui se rechargent toutes les 5 s.
+static std::pair<std::string, std::string> discordLines() {
+    static std::string key;
+    static int first = -1;  // première des deux phrases montrées
+    static double left = 2, last = 0;
+    left = std::min(2., left + (now() - last) / 5); last = now();
+    if (key != g_cur.uri) { key = g_cur.uri; first = -1; left -= 1; }  // le changement de titre compte aussi
+    ensureLyrics(g_cur, false);
+    if (g_lyrKey != key || g_lyrState != 2 || !g_lyrSynced) return {};
+    auto text = [](int i) -> std::string {
+        return i >= 0 && i < (int)g_lyr.size() && g_lyr[i].w.find_first_not_of(u8" ♪") != std::string::npos ? g_lyr[i].w : "";
+    };
+    auto off = g_lyrOff.find(key);
+    double pos = posMs() + (off == g_lyrOff.end() ? 0 : off->second) + 700;  // un peu en avance : le temps d'arriver chez Discord
+    int cur = -1;
+    while (cur + 1 < (int)g_lyr.size() && g_lyr[cur + 1].t <= pos) cur++;
+    if (cur > 0 && text(cur).empty() && cur + 1 < (int)g_lyr.size() && g_lyr[cur + 1].t - g_lyr[cur].t < 5000) cur--;  // petite pause : on garde la phrase
+    bool seen = cur == first || (cur == first + 1 && !text(first).empty() && !text(cur).empty());
+    if (!seen && left >= 1) { first = cur; left -= 1; }
+    return {text(first), text(first + 1)};
+}
+
 static void updateDiscord() {  // g_mx tenu
     static long long start = 0;
     json a;  // null = rien
-    if (g_set.discord && *kDiscordApp && isPlaying() && !(g_sp && !g_spApple)) {
+    if (g_set.discord && *kDiscordApp && isPlaying() && (g_set.discordSp || !g_sp || g_spApple)) {
         double rate = g_sp ? 1 : g_set.speed;
         long long s = nowId() - (long long)(posMs() / rate);
         if (std::abs(s - start) > 1500) start = s;  // ne change qu'après un saut dans le titre
         a = {{"type", 2}, {"details", cut128(g_cur.title)}, {"timestamps", {{"start", start}, {"end", start + (long long)(durMs() / rate)}}}};
         if (!g_cur.artist.empty()) a["state"] = cut128(g_cur.artist);
-        if (g_cur.image.rfind("https://", 0) == 0) a["assets"] = {{"large_image", g_cur.image}, {"large_text", cut128(g_cur.album.empty() ? g_cur.title : g_cur.album)}};
+        auto [line, next] = g_set.discordLyrics ? discordLines() : std::pair<std::string, std::string>{};
+        std::string third = g_cur.album.empty() ? g_cur.title : g_cur.album;
+        if (!line.empty()) {  // titre et artiste sur la 1re ligne, les paroles sur les deux autres
+            if (!g_cur.artist.empty()) a["details"] = cut128(g_cur.title + u8" · " + g_cur.artist);
+            a["state"] = cut128(u8"♪ " + line);
+            if (!next.empty()) third = u8"♪ " + next;
+        }
+        if (g_cur.image.rfind("https://", 0) == 0) a["assets"] = {{"large_image", g_cur.image}, {"large_text", cut128(third)}};
+        else if (!line.empty() && !next.empty()) a["state"] = cut128(u8"♪ " + line + " / " + next);  // sans pochette, Discord n'a pas de 3e ligne
+        if (g_set.discordBtn) a["buttons"] = json::array({json{{"label", "Get Glass"}, {"url", "https://github.com/lanaryy-hash/glass"}}});
     }
     std::string want = a.dump();
-    if (want != g_rpcWant) { g_rpcWant = want; g_rpcCv.notify_one(); }
+    if (want != g_rpcWant) { g_rpcWant = want; g_rpcCv.notify_all(); }
 }
 
-static void discordLoop() {  // thread : garde la connexion à Discord et lui envoie l'activité voulue
-    auto frame = [](int op, const json& j) {  // envoie un message, lit la réponse
+static void discordLoop(int id) {  // un thread par numéro de canal (chaque Discord ouvert a le sien) : garde la connexion et envoie l'activité voulue
+    auto frame = [id](int op, const json& j) {  // envoie un message, lit la réponse
         std::string s = j.dump();
         uint32_t h[2] = {(uint32_t)op, (uint32_t)s.size()};
-        if (!plat::ipcWrite(h, 8) || !plat::ipcWrite(s.data(), s.size()) || !plat::ipcRead(h, 8) || h[1] > 1 << 20) return false;
+        if (!plat::ipcWrite(id, h, 8) || !plat::ipcWrite(id, s.data(), s.size()) || !plat::ipcRead(id, h, 8) || h[1] > 1 << 20) return false;
         std::string r(h[1], '\0');
-        return plat::ipcRead(r.data(), r.size()) && h[0] == 1;  // 2 = Discord ferme (identifiant refusé...)
+        return plat::ipcRead(id, r.data(), r.size()) && h[0] == 1;  // 2 = Discord ferme (identifiant refusé...)
     };
     bool open = false;
     for (std::string sent = "null";;) {
@@ -2257,10 +2348,10 @@ static void discordLoop() {  // thread : garde la connexion à Discord et lui en
             g_rpcCv.wait(lk, [&] { return g_rpcWant != sent; });
             want = g_rpcWant;
         }
-        if (!open) open = plat::ipcOpen() && frame(0, {{"v", 1}, {"client_id", kDiscordApp}});
+        if (!open) open = plat::ipcOpen(id) && frame(0, {{"v", 1}, {"client_id", kDiscordApp}});
         json act = json::parse(want);
         if (open && frame(1, {{"cmd", "SET_ACTIVITY"}, {"args", {{"pid", getpid()}, {"activity", act}}}, {"nonce", std::to_string(nowId())}})) sent = want;
-        else { plat::ipcClose(); open = false; std::this_thread::sleep_for(std::chrono::seconds(15)); }  // Discord pas lancé : on réessaie plus tard
+        else { plat::ipcClose(id); open = false; std::this_thread::sleep_for(std::chrono::seconds(15)); }  // Discord pas lancé : on réessaie plus tard
         std::this_thread::sleep_for(std::chrono::seconds(1));  // Discord limite à 5 changements / 20 s
     }
 }
@@ -4636,9 +4727,9 @@ static void sidebarItem(List& l, int index) {
             g_lists.push_back(c); saveMine(); g_view = c.uri;
             ImGui::EndPopup(); ImGui::PopID(); return;  // g_lists a pu être réalloué : on ne touche plus à l
         }
-        if (l.custom && ImGui::MenuItem("Remove from Glass")) { g_lists.erase(g_lists.begin() + index); saveLinks(); ImGui::EndPopup(); ImGui::PopID(); return; }
+        if (l.custom && ImGui::MenuItem("Remove from Glass")) { eraseList(index); ImGui::EndPopup(); ImGui::PopID(); return; }
         if (l.own && l.uri != "glass:favoris" && l.uri != "glass:recent" && ImGui::MenuItem("Delete playlist")) {
-            g_lists.erase(g_lists.begin() + index); saveMine(); ImGui::EndPopup(); ImGui::PopID(); return;
+            eraseList(index); ImGui::EndPopup(); ImGui::PopID(); return;
         }
         ImGui::EndPopup();
     }
@@ -4902,17 +4993,22 @@ static void centerText(const char* s, ImFont* f, float size, ImU32 c) {
     ImGui::Dummy({w, ts.y + 8 * S});
 }
 
+static bool accentButton(const char* label, ImVec2 size);
+static bool g_relogin = false;
 static void loginPanel() {
     ImGui::SetCursorPos(ImGui::GetCursorPos() + ImVec2{0, ImGui::GetContentRegionAvail().y * 0.32f});
     centerText("Connect your Spotify account", g_bold, 30, col(1, 1, 1, 0.95f));
+    if (g_engineOk && !g_spAsk) { centerText("Connecting to Spotify...", ImGui::GetFont(), 16, col(1, 1, 1, 0.6f)); return; }
     centerText(!g_engineOk ? "The Spotify engine isn't running (check Settings or restart Glass)."
-                           : "A Spotify sign-in page opened in your browser.", ImGui::GetFont(), 16, col(1, 1, 1, 0.6f));
+                           : "A Spotify sign-in page opened in your browser. Sign in there, the rest follows by itself.", ImGui::GetFont(), 16, col(1, 1, 1, 0.6f));
     centerText("Meanwhile, your local music already works (\"My Music\").", ImGui::GetFont(), 16, col(1, 1, 1, 0.45f));
+    float bw = 240 * S;
+    ImGui::Dummy({0, 6 * S});
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.f, (ImGui::GetContentRegionAvail().x - bw) * 0.5f));
+    if (accentButton(g_engineOk ? "Open the sign-in page again" : "Try again", {bw, 0})) g_relogin = true;  // page fermée par erreur ou connexion refusée
 }
 
-static std::map<std::string, int> g_lyrOff;  // décalage des paroles par titre (ms), gardé pendant la session
-
-static void ensureLyrics(const Track& t) {
+static void ensureLyrics(const Track& t, bool ai) {  // ai : l'IA peut écouter le titre (lourd : seulement quand on regarde les paroles)
     if (g_lyrKey != t.uri) {
         g_lyrKey = t.uri; g_lyr.clear(); g_lyrState = 1;
         g_lyrAlign = false;
@@ -4926,7 +5022,7 @@ static void ensureLyrics(const Track& t) {
             send({{"cmd", "lyrics"}, {"key", t.uri}, {"uri", t.uri}, {"title", t.title}, {"artist", t.artist}, {"ms", t.ms}});
         else findLyrics(t);  // Apple Music, fichiers, Spotify non connecté : base Glass puis LRCLIB
     }
-    if (g_genRunning || g_listened.count(t.uri)) return;
+    if (!ai || g_genRunning || g_listened.count(t.uri)) return;
     // trouvées sur Internet : l'IA écoute le titre une fois pour les caler sur le vrai son (base Glass d'abord)
     bool noAi = g_badLyr[t.uri].count("ai") > 0;  // l'IA s'est trompée sur ce titre : on ne lui redemande pas
     if (g_lyrState == 2 && g_lyrAlign && g_set.alignLyrics && !noAi) listenLyrics(t, g_lyr, true);
@@ -5301,7 +5397,13 @@ static void webSetup() {
     ImGui::SameLine(); ImGui::TextColored(acc(), "http://127.0.0.1:5589/callback");
     ImGui::SameLine(); if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText("http://127.0.0.1:5589/callback");
     ImGui::TextWrapped("4. Under \"APIs used\", check \"Web API\" AND \"Web Playback SDK\", then \"Save\".");
-    ImGui::TextWrapped("5. Copy the \"Client ID\" and paste it here:");
+    ImGui::TextWrapped("5. Copy the \"Client ID\": Glass fills it in here by itself.");
+    static double clipT = 0;
+    if (!cid[0] && now() - clipT > 0.5) {  // copié depuis la page Spotify : 32 chiffres hexadécimaux
+        clipT = now();
+        const char* c = ImGui::GetClipboardText();
+        if (c && strlen(c) == 32 && strspn(c, "0123456789abcdef") == 32) snprintf(cid, sizeof cid, "%s", c);
+    }
     ImGui::SetNextItemWidth(300 * S);
     ImGui::InputTextWithHint("##cid", "Client ID", cid, sizeof cid, ImGuiInputTextFlags_CharsNoBlank);
     ImGui::SameLine();
@@ -5519,6 +5621,23 @@ static MyTheme currentTheme(const std::string& name) {
     m.t.bg = g_set.bg; m.t.glass = g_set.glass; m.t.dim = g_set.dim; m.t.tintAmt = g_set.tintAmt; m.t.rounding = g_set.rounding;
     m.t.neon = g_set.neon; m.t.accentAuto = g_set.accentAuto; m.t.particles = g_set.particles;
     return m;
+}
+
+static bool applyThemeNamed(const std::string& name) {
+    for (auto& m : g_myThemes) if (m.name == name) { applyTheme(m.t); g_set.wall = m.wall; return true; }
+    for (const Theme& t : kThemes) if (name == t.name) { applyTheme(t); return true; }
+    return false;
+}
+// Thème selon l'heure : mis au moment du passage jour / nuit ; un thème choisi à la main entre-temps reste jusqu'au passage suivant.
+static void dayNight() {  // g_mx tenu
+    if (!g_set.dayNight) return;
+    std::time_t tt = std::time(nullptr);
+    int h = std::localtime(&tt)->tm_hour, d = g_set.dayAt, n = g_set.nightAt;
+    int slot = d < n ? h >= d && h < n : h >= d || h < n;
+    if (slot == g_set.themeSlot) return;
+    g_set.themeSlot = slot;
+    applyThemeNamed(slot ? g_set.dayTheme : g_set.nightTheme);
+    saveSettings();
 }
 
 // Un fichier par thème dans le dossier themes (à côté des fonds Evangelion) : <nom>.glasstheme (JSON).
@@ -5765,7 +5884,7 @@ static void settingsView() {
                 ImGui::EndPopup();
             }
         }
-        if (del >= 0) { g_myThemes.erase(g_myThemes.begin() + del); saveMyThemes(); }
+        if (del >= 0) { pushUndo("Deleted the theme \"" + g_myThemes[del].name + "\"", [m = g_myThemes[del], del] { g_myThemes.insert(g_myThemes.begin() + std::min(del, (int)g_myThemes.size()), m); saveMyThemes(); }); g_myThemes.erase(g_myThemes.begin() + del); saveMyThemes(); }
         ImGui::SetCursorPosX(x0);
         static char tname[48];
         if (ImGui::Button("Save as my theme...")) { tname[0] = 0; ImGui::OpenPopup("savetheme"); }
@@ -5774,6 +5893,38 @@ static void settingsView() {
         ImGui::SameLine();
         if (ImGui::Button("Themes folder")) { std::error_code ec; fs::create_directories(themeDir(), ec); plat::openUrl(ustr(themeDir())); }
         ImGui::TextDisabled("A theme = your colors, background, image, particles, glass and corners. .glasstheme files: share them, import other people's.");
+        label("Day and night themes");
+        if (ImGui::Checkbox("##dn", &g_set.dayNight)) {
+            changed = true;
+            g_set.themeSlot = -1;
+            if (g_set.dayNight) pushUndo("Day and night themes turned on", [m = currentTheme("")] { g_set.dayNight = false; applyTheme(m.t); g_set.wall = m.wall; saveSettings(); });
+        }
+        ImGui::SameLine(); ImGui::TextDisabled("(one theme for the day, another for the night)");
+        if (g_set.dayNight) {
+            auto choose = [&](const char* id, std::string& name, int& at) {
+                bool ch = false;
+                if (ImGui::BeginCombo(id, name.c_str())) {
+                    for (const Theme& t : kThemes) if (ImGui::Selectable(t.name, name == t.name)) { name = t.name; ch = true; }
+                    if (!g_myThemes.empty()) ImGui::SeparatorText("Your themes");
+                    ImGui::PushID("mine");
+                    for (auto& m : g_myThemes) if (ImGui::Selectable(m.name.c_str(), name == m.name)) { name = m.name; ch = true; }
+                    ImGui::PopID();
+                    ImGui::EndCombo();
+                }
+                ImGui::SameLine(); ImGui::TextUnformatted("from"); ImGui::SameLine();
+                ImGui::SetNextItemWidth(110 * S);
+                char b[16]; snprintf(b, sizeof b, "%02d:00", at);
+                ImGui::PushID(id);
+                if (ImGui::BeginCombo("##at", b)) {
+                    for (int h = 0; h < 24; h++) { snprintf(b, sizeof b, "%02d:00", h); if (ImGui::Selectable(b, h == at)) { at = h; ch = true; } }
+                    ImGui::EndCombo();
+                }
+                ImGui::PopID();
+                if (ch) { g_set.themeSlot = -1; changed = true; }
+            };
+            label("Day"); choose("##dday", g_set.dayTheme, g_set.dayAt);
+            label("Night"); choose("##dnight", g_set.nightTheme, g_set.nightAt);
+        }
         // galerie partagée : thèmes publiés par les utilisateurs (dépôt GitHub public, ajoutés automatiquement)
         static const char* kThemesRepo = "lanaryy-hash/glass-themes";
         static std::vector<std::pair<MyTheme, std::string>> community;  // thème, auteur
@@ -6038,6 +6189,9 @@ static void settingsView() {
     label("Animations");
     changed |= ImGui::Checkbox("##anim", &g_set.animations);
     ImGui::SameLine(); ImGui::TextDisabled("(cover fades, lyrics scrolling)");
+    label("Vinyl in full screen");
+    changed |= ImGui::Checkbox("##vin", &g_set.vinyl);
+    ImGui::SameLine(); ImGui::TextDisabled("(the cover becomes a spinning record)");
     label("Lyrics size");
     changed |= ImGui::SliderInt("##ly", &g_set.lyricsSize, 18, 48);
     label("Centered lyrics");
@@ -6064,15 +6218,22 @@ static void settingsView() {
     changed |= ImGui::Combo("##src", &g_set.source, "Auto (official, else YouTube)\0Official only\0YouTube only\0");
     if (g_set.source != 2) {
         ImGui::SameLine();
-        if (!g_webOk) { if (ImGui::Button("Connect Spotify")) ImGui::OpenPopup("websetup"); }
+        if (!g_webOk) {
+            bool known = g_spKnown && g_spReady;
+            if (ImGui::Button("Connect Spotify")) {
+                if (known) { send({{"cmd", "webauth"}, {"client_id", ""}}); g_status = "Approve the sign-in in the page that opens..."; }
+                else ImGui::OpenPopup("websetup");
+            }
+            if (known) { ImGui::SameLine(); if (ImGui::SmallButton("Other Client ID...")) ImGui::OpenPopup("websetup"); }
+        }
         else {
             ImGui::TextDisabled(g_sdkReady ? "player ready" : "starting player...");
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Allow changes")) {  // anciennes connexions : sans le droit de modifier tes playlists et tes likes
+            if (!g_spEdit) ImGui::SameLine();
+            if (!g_spEdit && ImGui::SmallButton("Allow changes")) {  // anciennes connexions : sans le droit de modifier tes playlists et tes likes
                 send({{"cmd", "webauth"}, {"client_id", ""}});
                 g_status = "Approve the sign-in in the page that opens...";
             }
-            ImGui::SetItemTooltip("Reconnect Spotify so you can edit your playlists and Liked Songs from Glass");
+            if (!g_spEdit) ImGui::SetItemTooltip("Reconnect Spotify so you can edit your playlists and Liked Songs from Glass");
         }
         webSetup();
     }
@@ -6112,7 +6273,18 @@ static void settingsView() {
     ImGui::SameLine(); ImGui::TextDisabled("(files, SoundCloud, YouTube; not the official player)");
     label("Discord status");
     changed |= ImGui::Checkbox("##dc", &g_set.discord);
-    ImGui::SameLine(); ImGui::TextDisabled("(\"Listening to Glass\" on your profile; official Spotify already shows there on its own)");
+    ImGui::SameLine(); ImGui::TextDisabled("(\"Listening to Glass\" on your profile)");
+    if (g_set.discord) {
+        label("Glass instead of Spotify");
+        changed |= ImGui::Checkbox("##dcs", &g_set.discordSp);
+        ImGui::SameLine(); ImGui::TextDisabled("(then in Discord > Settings > Connected apps > Spotify, turn off \"Display Spotify as your status\")");
+        label("Lyrics on Discord");
+        changed |= ImGui::Checkbox("##dcl", &g_set.discordLyrics);
+        ImGui::SameLine(); ImGui::TextDisabled("(the line being sung and the next one; Discord only allows a change every 5 seconds or so)");
+        label("\"Get Glass\" button");
+        changed |= ImGui::Checkbox("##dcb", &g_set.discordBtn);
+        ImGui::SameLine(); ImGui::TextDisabled("(on your status, for the others: opens the Glass page)");
+    }
     label("Radio at end of list");
     changed |= ImGui::Checkbox("##radio", &g_set.radio);
     ImGui::SameLine(); ImGui::TextDisabled("(songs similar to the last artist; otherwise the list starts over)");
@@ -6289,7 +6461,7 @@ static void settingsView() {
 
     section("Shortcuts");
     for (const char* s : {"Space: play / pause", "Ctrl + Left/Right arrows: previous / next", "Ctrl + Up/Down arrows: volume",
-                          "Ctrl + K: quick search (songs, playlists, themes, settings)", "Ctrl + F: search", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
+                          "Ctrl + K: quick search (songs, playlists, themes, settings)", "Ctrl + F: search", "Ctrl + Z: undo a removal (song, playlist, queue, theme)", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
                           "Alt + Left/Right arrows, mouse side buttons: back / forward"})
         ImGui::TextDisabled("%s", s);
     ImGui::Dummy({0, 20 * S});
@@ -6326,6 +6498,7 @@ static void shareCard(const plat::ShareCard& c) {  // g_mx tenu
 }
 
 // Menu clic droit d'un titre (toutes les listes).
+static bool g_wasExtra = false;  // le titre retiré n'était que dans Glass (extras.json), pas sur Spotify
 static void trackMenu(List& l, int i, int& removeAt) {
     Track t = l.tracks[i];
     if (ImGui::MenuItem("Play next")) g_queue.push_front(t);
@@ -6351,6 +6524,7 @@ static void trackMenu(List& l, int i, int& removeAt) {
         auto& ex = g_extras[l.uri];
         ex.erase(std::remove_if(ex.begin(), ex.end(), [&](const Track& x) { return x.uri == t.uri; }), ex.end());
         saveExtras();
+        g_wasExtra = true;
         removeAt = i;
     } else if (l.editable && g_webOk && isSpotifyTrack(t) && ImGui::MenuItem("Remove from this playlist")) {  // aussi sur ton compte Spotify
         json item = {{"uri", t.uri}};
@@ -6502,22 +6676,30 @@ static void trackTable(List& l, const char* filter) {
             }
             changedList = true;
         }
-        if (removeAt >= 0) { l.tracks.erase(l.tracks.begin() + removeAt); changedList = true; }
+        if (removeAt >= 0) {
+            Track gone = l.tracks[removeAt];
+            pushUndo("Removed \"" + gone.title + "\"", [uri = l.uri, gone, at = removeAt, extra = g_wasExtra] {
+                List* x = findList(uri);
+                if (!x) return;
+                if (extra) { if (!isExtra(uri, gone.uri)) { g_extras[uri].push_back(gone); saveExtras(); } }
+                else if (x->editable) spWrite("POST", "/v1/playlists/" + uri.substr(17) + "/items", {{"uris", {gone.uri}}, {"position", at}}, "Back in \"" + x->name + "\" (Spotify)", uri);
+                x->tracks.insert(x->tracks.begin() + std::min(at, (int)x->tracks.size()), gone);
+                listChanged(*x);
+            });
+            g_wasExtra = false;
+            l.tracks.erase(l.tracks.begin() + removeAt); changedList = true;
+        }
         if (dupFix) {  // « Keep one of each » : on garde la 1re copie
+            pushUndo("Removed the duplicates", [uri = l.uri, all = l.tracks] { if (List* x = findList(uri)) {
+                std::vector<Track> back = all;  // plus les titres ajoutés depuis
+                for (auto& t : x->tracks) if (std::none_of(all.begin(), all.end(), [&](const Track& y) { return y.uri == t.uri; })) back.push_back(t);
+                x->tracks = std::move(back); listChanged(*x);
+            } });
             std::map<std::string, int> seen;
             l.tracks.erase(std::remove_if(l.tracks.begin(), l.tracks.end(), [&](const Track& x) { return seen[dupKey(x)]++ > 0; }), l.tracks.end());
             changedList = true;
         }
-        if (changedList) {
-            if (g_plUri == l.uri) {  // la liste en cours change : on retrouve le titre en cours
-                auto it = std::find_if(l.tracks.begin(), l.tracks.end(), [](const Track& x) { return x.uri == g_cur.uri; });
-                g_tr = it == l.tracks.end() ? -1 : (int)(it - l.tracks.begin());
-                g_order.resize(l.tracks.size());
-                for (int k = 0; k < (int)g_order.size(); k++) g_order[k] = k;
-                g_pos = std::max(0, g_tr);
-            }
-            if (l.uri == "local") saveLocal(); else saveMine();
-        }
+        if (changedList) listChanged(l);
     }
     ImGui::PopStyleColor();
     ImGui::PopStyleVar();
@@ -6540,13 +6722,13 @@ static void queueView() {
     ImGui::Spacing(); ImGui::TextDisabled("NOW PLAYING");
     if (Track* t = current()) row(*t, "cur", true); else ImGui::TextDisabled("Nothing yet");
     ImGui::Spacing(); ImGui::TextDisabled("IN QUEUE (%d)", (int)g_queue.size());
-    if (!g_queue.empty()) { ImGui::SameLine(); if (ImGui::SmallButton("Clear")) g_queue.clear(); }
+    if (!g_queue.empty()) { ImGui::SameLine(); if (ImGui::SmallButton("Clear")) { pushUndo("Cleared the queue", [q = g_queue] { g_queue.insert(g_queue.begin(), q.begin(), q.end()); }); g_queue.clear(); } }
     for (int i = 0; i < (int)g_queue.size(); i++) {
         std::string id = "q" + std::to_string(i);
         if (row(g_queue[i], id.c_str(), false)) { Track t = g_queue[i]; g_queue.erase(g_queue.begin() + i); g_tr = -1; startTrack(t); break; }
         ImGui::SameLine();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10 * S);
-        if (iconBtn(id.c_str(), I_CLOSE, 30 * S)) { g_queue.erase(g_queue.begin() + i); break; }
+        if (iconBtn(id.c_str(), I_CLOSE, 30 * S)) { pushUndo("Removed \"" + g_queue[i].title + "\" from the queue", [t = g_queue[i], i] { g_queue.insert(g_queue.begin() + std::min(i, (int)g_queue.size()), t); }); g_queue.erase(g_queue.begin() + i); break; }
     }
     List* l = findList(g_plUri);
     if (l && !g_order.empty()) {
@@ -7151,6 +7333,86 @@ static void savePlaylist(const std::string& name, const Recap& r) {  // tes 30 t
 static long long yearStart(long long nowS) { std::time_t tt = (std::time_t)nowS; std::tm y = *std::localtime(&tt); y.tm_mon = 0; y.tm_mday = 1; y.tm_hour = y.tm_min = y.tm_sec = 0; return (long long)std::mktime(&y); }
 static void openWrapped();
 
+// Calendrier d'écoute : les 53 dernières semaines, une case par jour, plus vive quand tu as beaucoup écouté. Clic : les titres du jour.
+static int dayKey(const std::tm& d) { return (d.tm_year + 1900) * 10000 + (d.tm_mon + 1) * 100 + d.tm_mday; }
+static int dayKeyOf(long long t) { std::time_t tt = (std::time_t)t; return dayKey(*std::localtime(&tt)); }
+static void openDay(int key, const std::string& name) {
+    List l{"stats:day", name};
+    std::map<std::string, int> dur;  // l'historique garde le temps écouté, pas la durée du titre
+    for (auto& x : g_lists) for (auto& t : x.tracks) if (t.ms > 0) dur.emplace(t.uri, t.ms);
+    std::set<std::string> seen;
+    for (auto& p : g_history) if (dayKeyOf(p.t) == key && seen.insert(p.uri).second) l.tracks.push_back(Track{p.uri, p.title, p.artist, "", p.image, dur.count(p.uri) ? dur[p.uri] : 0});
+    if (l.tracks.empty()) return;
+    l.image = l.tracks[0].image;
+    l.hidden = l.loaded = l.requested = true;
+    if (List* old = findList(l.uri)) *old = std::move(l); else g_lists.push_back(std::move(l));
+    g_view = "stats:day"; g_lyricsOpen = false;
+}
+static void calendarView(float avail) {
+    const int W = 53;
+    static std::map<int, long long> ms;
+    static std::vector<std::tm> cells;  // semaine * 7 + jour (lundi en haut)
+    static size_t sigN = SIZE_MAX;
+    static int sigDay = 0, row0 = 0;
+    std::time_t tt = std::time(nullptr);
+    std::tm today = *std::localtime(&tt);
+    if (sigN != g_history.size() || sigDay != dayKey(today)) {  // recalculé seulement quand quelque chose change
+        sigN = g_history.size(); sigDay = dayKey(today);
+        ms.clear(); cells.clear();
+        for (auto& p : g_history) ms[dayKeyOf(p.t)] += p.ms;
+        row0 = (today.tm_wday + 6) % 7;
+        for (int i = 0; i < W * 7; i++) {
+            std::tm x = today;
+            x.tm_mday += i - ((W - 1) * 7 + row0);
+            x.tm_hour = 12; x.tm_min = x.tm_sec = 0; x.tm_isdst = -1;
+            std::mktime(&x);
+            cells.push_back(x);
+        }
+    }
+    int last = (W - 1) * 7 + row0, played = 0;
+    long long best = 1;
+    for (int i = 0; i <= last; i++) if (auto it = ms.find(dayKey(cells[i])); it != ms.end()) { played++; best = std::max(best, it->second); }
+    shelfTitle("Your listening calendar");
+    ImGui::TextDisabled("%d %s with music in the last 12 months. Click a day to see what you played.", played, played == 1 ? "day" : "days");
+    ImGui::Dummy({0, 4 * S});
+    float left = 40 * S, top = 20 * S, step = std::min(23 * S, (avail - left) / W), cell = step * 0.86f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p = ImGui::GetCursorScreenPos(), m = ImGui::GetIO().MousePos;
+    bool click = ImGui::InvisibleButton("##cal", {left + step * W, top + step * 7});
+    int hov = -1;
+    if (ImGui::IsItemHovered() && m.x >= p.x + left && m.y >= p.y + top) {
+        int w = (int)((m.x - p.x - left) / step), d = (int)((m.y - p.y - top) / step);
+        if (w < W && d < 7 && w * 7 + d <= last) hov = w * 7 + d;
+    }
+    ImVec4 a4 = acc();
+    ImFont* f = ImGui::GetFont();
+    float fs = 12 * S, free = 0;  // free : où le nom de mois précédent se termine
+    for (int d : {0, 2, 4}) { static const char* n[] = {"Mon", "", "Wed", "", "Fri"}; dl->AddText(f, fs, p + ImVec2{0, top + step * d + (cell - fs) / 2}, col(1, 1, 1, 0.45f), n[d]); }
+    for (int w = 0; w < W; w++) {
+        if (w == 0 || cells[w * 7].tm_mon != cells[(w - 1) * 7].tm_mon) {
+            char b[8]; std::strftime(b, sizeof b, "%b", &cells[w * 7]);
+            float x = left + step * w, tw = f->CalcTextSizeA(fs, FLT_MAX, 0, b).x;
+            if (x >= free && (w == 0 ? cells[21].tm_mon == cells[0].tm_mon : x + tw < left + step * W)) { dl->AddText(f, fs, p + ImVec2{x, 0}, col(1, 1, 1, 0.45f), b); free = x + tw + 6 * S; }
+        }
+        for (int d = 0; d < 7; d++) {
+            int i = w * 7 + d;
+            if (i > last) break;
+            auto it = ms.find(dayKey(cells[i]));
+            ImVec2 q = p + ImVec2{left + step * w, top + step * d};
+            ImU32 c = it == ms.end() ? col(1, 1, 1, 0.06f) : ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.18f + 0.82f * sqrtf((float)it->second / best)});
+            dl->AddRectFilled(q, q + ImVec2{cell, cell}, c, cell * 0.25f);
+            if (i == hov || i == last) dl->AddRect(q, q + ImVec2{cell, cell}, col(1, 1, 1, i == hov ? 0.9f : 0.35f), cell * 0.25f, 0, 1.5f * S);  // survol, et aujourd'hui
+        }
+    }
+    if (hov >= 0) {
+        char b[48]; std::strftime(b, sizeof b, "%A, %B %d", &cells[hov]);
+        auto it = ms.find(dayKey(cells[hov]));
+        ImGui::SetTooltip("%s\n%s", b, it == ms.end() ? "No music" : (std::to_string(std::max(1LL, it->second / 60000)) + " min").c_str());
+        if (click && it != ms.end()) openDay(dayKey(cells[hov]), b);
+    }
+    ImGui::Dummy({0, 6 * S});
+}
+
 static void statsView() {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImGui::PushFont(g_bold, 36); ImGui::TextUnformatted("Your stats"); ImGui::PopFont();
@@ -7224,6 +7486,8 @@ static void statsView() {
         if (ImGui::SmallButton("Save my top songs as a playlist")) { savePlaylist(std::string("Wrapped · ") + names[period], rc); return; }
         ImGui::Dummy({0, 6 * S});
     }
+
+    calendarView(avail);
 
     // ton artiste n°1, en grand
     {
@@ -7378,7 +7642,7 @@ static void mainView() {
     long long total = 0;
     for (auto& t : l->tracks) total += t.ms;
     ImVec2 q = ImGui::GetCursorScreenPos();
-    const char* kind = local ? "MY MUSIC" : l->own ? "GLASS PLAYLIST" : l->uri.rfind("mix:", 0) == 0 ? "MIX · ARTIST RADIO" : l->uri.rfind("radio:", 0) == 0 ? "RADIO · SONG / STYLE" : libArtist ? "ARTIST · IN YOUR LIBRARY" : artist ? "ARTIST · TOP SONGS" : l->uri.rfind("itunes:album:", 0) == 0 ? "ALBUM"
+    const char* kind = local ? "MY MUSIC" : l->uri == "stats:day" ? "WHAT YOU PLAYED ON" : l->own ? "GLASS PLAYLIST" : l->uri.rfind("mix:", 0) == 0 ? "MIX · ARTIST RADIO" : l->uri.rfind("radio:", 0) == 0 ? "RADIO · SONG / STYLE" : libArtist ? "ARTIST · IN YOUR LIBRARY" : artist ? "ARTIST · TOP SONGS" : l->uri.rfind("itunes:album:", 0) == 0 ? "ALBUM"
                      : isAlbum(l->uri) ? (isApple(l->uri) ? "APPLE MUSIC ALBUM" : "ALBUM") : isApple(l->uri) ? "APPLE MUSIC PLAYLIST" : "PLAYLIST";
     dl->AddText(g_bold, 12 * S, q + ImVec2{0, 26 * S}, col(1, 1, 1, 0.7f), kind);
     textAt(dl, q + ImVec2{0, 40 * S}, tx, col(1, 1, 1), l->name, g_bold, 46);
@@ -7683,6 +7947,88 @@ static std::string hiRes(std::string u) {
     return u;
 }
 
+// Mode vinyle : la pochette au centre d'un disque qui tourne, un bras qui avance avec le titre ; au changement de titre, on change de disque.
+static void vinylDisc(ImDrawList* dl, ImVec2 c, float R, const std::string& img, float ang, float alpha) {
+    if (alpha <= 0.01f) return;
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
+    ImVec4 a = acc();
+    for (int i = 1; i <= 6; i++) dl->AddCircleFilled(c + ImVec2{0, i * 3.f * S}, R + i * 2.5f * S, col(0, 0, 0, 0.09f), 96);  // ombre
+    dl->AddCircleFilled(c, R, ImGui::GetColorU32(ImVec4{0.025f + a.x * 0.03f, 0.025f + a.y * 0.03f, 0.025f + a.z * 0.03f, 1}), 128);
+    float lab = R * 0.56f;
+    for (float r = lab + 5 * S; r < R - 3 * S; r += 3.5f * S) {  // sillons, avec des plages plus lisses entre les morceaux
+        bool gap = std::fmod((r - lab) / (R - lab), 0.27f) < 0.02f;
+        dl->AddCircle(c, r, gap ? col(0, 0, 0, 0.7f) : col(1, 1, 1, 0.035f + 0.02f * hash2((int)(r / S), 5)), 96, gap ? 3 * S : 1 * S);
+    }
+    ImDrawListFlags old = dl->Flags;
+    dl->Flags &= ~ImDrawListFlags_AntiAliasedFill;  // tranches collées : sans bords adoucis, sinon on voit les jointures
+    for (float base : {-0.75f, 2.39f}) for (int j = -8; j < 8; j++) {  // reflets de la lampe : ils restent en place pendant que le disque tourne
+        float u = 1 - std::fabs(j + 0.5f) / 8, a0 = base + j * 0.055f, a1 = a0 + 0.055f;
+        dl->AddTriangleFilled(c, c + ImVec2{cosf(a0), sinf(a0)} * (R - 2 * S), c + ImVec2{cosf(a1), sinf(a1)} * (R - 2 * S), col(1, 1, 1, 0.13f * u * u));
+    }
+    dl->Flags = old;
+    dl->AddCircle(c, R - 0.5f * S, col(1, 1, 1, 0.14f), 128, 1.2f * S);
+    ImTextureID tx = img.empty() ? 0 : tex(hiRes(img), 1280);
+    if (!tx && !img.empty()) tx = tex(img, 300);
+    if (tx) {  // étiquette : la pochette, tournée par ses coordonnées de texture
+        const int N = 96;
+        ImU32 white = ImGui::GetColorU32(ImVec4{1, 1, 1, 1});
+        dl->PushTexture(tx);
+        dl->PrimReserve(N * 3, N + 1);
+        ImDrawIdx i0 = (ImDrawIdx)dl->_VtxCurrentIdx;
+        for (int k = 0; k < N; k++) { dl->PrimWriteIdx(i0); dl->PrimWriteIdx((ImDrawIdx)(i0 + 1 + k)); dl->PrimWriteIdx((ImDrawIdx)(i0 + 1 + (k + 1) % N)); }
+        dl->PrimWriteVtx(c, {0.5f, 0.5f}, white);
+        for (int k = 0; k < N; k++) {
+            float t = k * 6.28318f / N;
+            dl->PrimWriteVtx(c + ImVec2{cosf(t), sinf(t)} * lab, {0.5f + 0.5f * cosf(t - ang), 0.5f + 0.5f * sinf(t - ang)}, white);
+        }
+        dl->PopTexture();
+    } else {
+        dl->AddCircleFilled(c, lab, accU(), 96);
+        iconAt(dl, c + ImVec2{cosf(ang), sinf(ang)} * (lab * 0.5f), I_NOTE, lab * 0.35f, col(0, 0, 0, 0.6f));
+    }
+    dl->AddCircle(c, lab, col(0, 0, 0, 0.75f), 96, 3 * S);
+    dl->AddCircleFilled(c, R * 0.035f, col(0.03f, 0.03f, 0.03f), 32);  // trou central
+    dl->AddCircle(c, R * 0.035f, col(1, 1, 1, 0.35f), 32, 1.2f * S);
+    ImGui::PopStyleVar();
+}
+static void vinylPlayer(ImDrawList* dl, ImVec2 c, float R, const Track* t) {
+    static std::string uri, img, oldImg;
+    static double swapT = -10;
+    static float ang = 0;
+    if (std::string u = t ? t->uri : ""; u != uri) { if (!uri.empty()) swapT = now(); oldImg = img; uri = u; }  // pas d'échange pour le tout premier disque
+    img = t ? t->image : "";
+    float s = g_set.animations ? (float)std::clamp((now() - swapT) / 1.1, 0.0, 1.0) : 1.f;  // 0 à 1 : l'ancien part, le nouveau arrive
+    float spin = animTo(ImGui::GetID("##spin"), isPlaying() ? 1.f : 0.f, 2.5f);  // le plateau met un instant à démarrer et à s'arrêter
+    if (g_set.animations && (spin > 0 || s < 1)) { ang = std::fmod(ang + std::min(ImGui::GetIO().DeltaTime, 0.1f) * 2.2f * spin, 6.28318f); g_anim = true; }
+    auto ease = [](float x) { x = std::clamp(x, 0.f, 1.f); return x * x * (3 - 2 * x); };
+    float out = ease(s / 0.5f), in = ease((s - 0.4f) / 0.6f);
+    dl->AddCircle(c, R * 0.98f, col(1, 1, 1, 0.05f), 96, 2 * S);  // le plateau, visible entre deux disques
+    if (s < 0.5f) vinylDisc(dl, c - ImVec2{R * 0.9f * out, 0}, R, oldImg, ang, 1 - out);
+    vinylDisc(dl, c - ImVec2{R * 0.9f * (1 - in), 0}, R, img, ang, in);
+
+    // bras : pivot en haut à droite ; la pointe va du bord du disque vers l'étiquette, et se range en pause
+    ImVec2 pv = c + ImVec2{R * 1.02f, -R * 0.92f};
+    float D = std::hypot(c.x - pv.x, c.y - pv.y), L = R * 1.25f;
+    float prog = (float)std::clamp(posMs() / std::max(durMs(), 1.0), 0.0, 1.0), r = R * (0.95f - 0.35f * prog);
+    float A = isPlaying() && s >= 1 ? acosf(std::clamp((D * D + L * L - r * r) / (2 * D * L), -1.f, 1.f)) : 0.95f;
+    ImGuiID aid = ImGui::GetID("##arm");
+    A = animTo(aid, A * 100, 4) / 100;  // x100 : animTo s'arrête à 0,01 près
+    float th = atan2f(c.y - pv.y, c.x - pv.x) - A;
+    ImVec2 d{cosf(th), sinf(th)}, n{-d.y, d.x}, tip = pv + d * L, sh{3 * S, 6 * S};
+    float w = std::max(3 * S, R * 0.022f), hw = R * 0.045f, hl = R * 0.15f;
+    ImVec2 back = pv - d * (R * 0.2f);
+    dl->AddLine(back + sh, tip + sh, col(0, 0, 0, 0.35f), w * 1.4f);
+    dl->AddCircleFilled(pv + sh, R * 0.12f, col(0, 0, 0, 0.35f), 48);
+    dl->AddCircleFilled(pv, R * 0.12f, col(0.13f, 0.13f, 0.14f), 48);
+    dl->AddCircle(pv, R * 0.12f, col(1, 1, 1, 0.18f), 48, 1.2f * S);
+    dl->AddLine(back, tip - d * hl * 0.8f, col(0.78f, 0.78f, 0.8f), w);
+    dl->AddLine(back - d * (R * 0.05f), back + d * (R * 0.05f), col(0.3f, 0.3f, 0.32f), w * 3.2f);  // contrepoids
+    ImVec2 h0 = tip - d * hl;
+    dl->AddQuadFilled(h0 - n * hw * 0.7f, h0 + n * hw * 0.7f, tip + n * hw, tip - n * hw, col(0.9f, 0.9f, 0.92f));  // tête de lecture
+    dl->AddCircleFilled(tip - d * hl * 0.25f, 2.5f * S, accU(), 16);
+    dl->AddCircleFilled(pv, R * 0.05f, col(0.8f, 0.8f, 0.82f), 32);
+}
+
 // Lecteur plein écran façon Apple Music : la pochette en grand, collée à gauche, qui fond vers la droite ;
 // titre et commandes par-dessus son bas ; paroles synchronisées à droite.
 static void fullPlayer(ImGuiViewport* vp) {
@@ -7694,12 +8040,15 @@ static void fullPlayer(ImGuiViewport* vp) {
     float cs = portrait ? sz.x : lyr ? sz.y : std::min(sz.y, sz.x);  // toute la largeur / toute la hauteur
     ImVec2 ca{o.x, portrait ? o.y : o.y + (sz.y - cs) * 0.5f};
     // fond ASCII : tout flotte au-dessus de la scène (pochette en carte, paroles sur un panneau sombre) au lieu de la pochette géante
-    bool floating = g_set.bg >= 10;
+    bool floating = g_set.bg >= 10 || g_set.vinyl;
     float colW = sz.x * 0.4f, fcs = portrait ? std::min({sz.x * 0.58f, sz.y * 0.3f, 520 * S}) : std::min({colW * 0.72f, sz.y * 0.46f, 520 * S});
     ImVec2 fca = portrait ? ImVec2{o.x + (sz.x - fcs) * 0.5f, o.y + 80 * S}  // écran vertical : carte centrée en haut
                           : ImVec2{o.x + (colW - fcs) * 0.5f + 24 * S, o.y + (sz.y - fcs - 300 * S) * 0.5f};
 
-    if (floating) {
+    if (g_set.vinyl) {
+        glow(dl, fca + ImVec2{fcs, fcs} * 0.5f, fcs * 0.95f, acc(), 0.3f);
+        vinylPlayer(dl, fca + ImVec2{fcs, fcs} * 0.5f, fcs * 0.5f, t);
+    } else if (floating) {
         float k = animTo(ImGui::GetID("##fcov"), isPlaying() || !t ? 1.f : 0.92f, 4);  // la carte « respire » : un peu plus petite en pause
         float r = 22 * S, grow = (1 - k) * fcs * 0.5f;
         ImVec2 a = fca + ImVec2{grow, grow}, b = fca + ImVec2{fcs - grow, fcs - grow};
@@ -7727,6 +8076,10 @@ static void fullPlayer(ImGuiViewport* vp) {
     ImGui::SetCursorScreenPos(o + ImVec2{20 * S, 18 * S});
     if (iconBtn("fexit", I_MINI, 36 * S)) toggleFull();
     ImGui::SetItemTooltip("Exit full screen (Esc)");
+    dl->AddCircleFilled(o + ImVec2{84 * S, 36 * S}, 20 * S, col(0, 0, 0, 0.35f), 32);
+    ImGui::SetCursorScreenPos(o + ImVec2{66 * S, 18 * S});
+    if (iconBtn("fvinyl", I_NOTE, 36 * S, g_set.vinyl)) { g_set.vinyl = !g_set.vinyl; saveSettings(); }
+    ImGui::SetItemTooltip(g_set.vinyl ? "Back to the cover" : "Vinyl mode");
 
     // titre, artiste, favori, progression, commandes, volume : en bas à gauche, sur la pochette
     float cw = portrait ? std::min(sz.x - 96 * S, 620 * S) : std::min(cs * 0.72f, 560 * S), x0 = portrait ? o.x + (sz.x - cw) / 2 : o.x + 48 * S, cx = x0 + cw / 2;
@@ -7935,6 +8288,8 @@ static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx te
         {"Next song", "skip", I_NEXT, [] { step(1); }},
         {"Previous song", "back", I_PREV, [] { step(-1); }},
         {"Shuffle", "random", I_SHUFFLE, [] { toggleShuffle(); }},
+        {"Undo", "restore deleted removed cancel", I_BACK, [] { undoLast(); }},
+        {g_set.vinyl ? "Vinyl mode: off" : "Vinyl mode: on", "record disc turntable full screen", I_NOTE, [] { g_set.vinyl = !g_set.vinyl; saveSettings(); if (g_set.vinyl && !g_full) toggleFull(); }},
         {"Like this song", "favorite heart", I_HEART, [] { if (g_has) toggleFav(g_cur); }},
         {"Home", "", I_HOME, view("home")},
         {"Lyrics", "words karaoke", I_LYRICS, [] { g_lyricsOpen = true; }},
@@ -7951,8 +8306,8 @@ static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx te
         add(0, l.name, "", isAlbum(l.uri) ? "Album" : "Playlist", "", [&](Hit& h) { h.image = l.image; h.uri = l.uri; h.go = [u = l.uri] { g_view = u; g_lyricsOpen = false; }; });
     if (words.empty()) return;  // rien de tapé : les actions et tes listes
     static const struct { const char *name, *more; } secs[] = {
-        {"Themes", "gallery import export share"}, {"Colors and glass", "accent color tint background wallpaper ascii particles neon blur corners logo font desktop"},
-        {"Display", "text size lyrics animation album density translation"}, {"Playback", "crossfade radio speed source sleep listen together discord spotify free download cache"},
+        {"Themes", "gallery import export share day night hour"}, {"Colors and glass", "accent color tint background wallpaper ascii particles neon blur corners logo font desktop"},
+        {"Display", "text size vinyl record lyrics animation album density translation"}, {"Playback", "crossfade radio speed source sleep listen together discord spotify free download cache"},
         {"Equalizer", "bass treble sound"}, {"Window and system", "notification startup tray update version backup restore memory top"},
         {"Apple Music", "account sign in"}, {"SoundCloud", "account sign in"}, {"Spotify account", "sign in log out"}, {"Shortcuts", "keyboard keys"}};
     for (auto& s : secs) add(2, s.name, "", "Settings", s.more, [&](Hit& h) { h.icon = I_GEAR; h.go = [n = s.name] { g_view = "settings"; g_lyricsOpen = false; g_goSection = n; }; });
@@ -8510,6 +8865,7 @@ static void drawUI() {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     applyExtras();
     applyTrackCovers();
+    if (g_relogin) { g_relogin = false; plat::engineStop(); startEngine(); }
     if (!g_radioArtists.empty()) { g_pendingPlay = makeRadio("", g_radioArtists, ""); g_radioArtists.clear(); }
     if (!g_radioFrom.title.empty()) { g_pendingPlay = makeRadio(g_radioFrom.title, firstArtist(g_radioFrom.artist), ""); g_radioFrom = {}; }  // lancée dès qu'elle est prête
     if (!g_pendingPlay.empty()) {
@@ -8590,6 +8946,7 @@ static void drawUI() {
 
     if (!ImGui::GetIO().WantTextInput) {
         if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) togglePlay();
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_Z)) undoLast();
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_RightArrow)) step(1);
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_LeftArrow)) step(-1);
         if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_L)) g_lyricsOpen = !g_lyricsOpen;
@@ -8644,7 +9001,7 @@ void app::init() {
     for (auto& l : g_lists) if (isApple(l.uri) || isSoundcloud(l.uri) || isYoutube(l.uri)) requestTracks(l);  // pas besoin du compte Spotify
     updateYtdlp();
     startEngine();
-    if (*kDiscordApp) std::thread(discordLoop).detach();
+    if (*kDiscordApp) for (int i = 0; i < 10; i++) std::thread(discordLoop, i).detach();
 }
 
 void app::initUI() {
@@ -8683,8 +9040,11 @@ int app::timeoutMs(bool visible, bool front) {
     std::lock_guard lk(g_mx);
     if (visible && g_anim) return 15;     // animations : fluide, plafonné à ~60 images/s
     if (visible && g_animBg) return 33;   // fond animé, particules : ~30 images/s
-    if (isPlaying()) return !visible ? 1000 : g_lyricsOpen || (g_mini && g_miniLyrics) ? 80 : front ? 500 : 1000;  // progression, fin de titre
+    bool rpcLyr = g_set.discord && g_set.discordLyrics;  // paroles sur Discord : on suit les phrases même caché
+    if (isPlaying()) return !visible ? (rpcLyr ? 400 : 1000) : g_lyricsOpen || (g_mini && g_miniLyrics) ? 80 : rpcLyr ? 400 : front ? 500 : 1000;  // progression, fin de titre
     if (g_sleepAt > 0) return 1000;       // minuterie
+    if (!g_undoMsg.empty()) return 1000;  // message à enlever
+    if (g_set.dayNight) return 30000;     // passage jour / nuit
     return -1;
 }
 
@@ -8737,6 +9097,8 @@ bool app::tick() {
         updateDiscord();
         if (now() - g_updT > 6 * 3600) { g_updT = now(); checkUpdate(); }
         checkReleases();
+        dayNight();
+        if (!g_undoMsg.empty() && now() - g_undoT > 8) { if (g_status == g_undoMsg) g_status.clear(); g_undoMsg.clear(); }
         pick = g_pick; g_pick = 0;
     }
     if (!pick) return false;

@@ -333,35 +333,33 @@ void plat::audioFade(double secs) {
     });
 }
 
-// ---------- Discord : socket local ----------
-static int g_ipc = -1;
-bool plat::ipcOpen() {
+// ---------- Discord : sockets locaux, un par Discord ouvert ----------
+static int g_ipc[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+bool plat::ipcOpen(int i) {
     const char* tmp = getenv("TMPDIR");
     std::string dir = tmp ? tmp : "/tmp/";
     if (dir.back() != '/') dir += '/';
-    for (int i = 0; i < 10 && g_ipc < 0; i++) {
-        sockaddr_un a{};
-        a.sun_family = AF_UNIX;
-        snprintf(a.sun_path, sizeof a.sun_path, "%sdiscord-ipc-%d", dir.c_str(), i);
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (fd < 0) continue;
-        int one = 1;
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // Discord fermé : erreur, pas d'arrêt de Glass
-        if (connect(fd, (sockaddr*)&a, sizeof a) == 0) g_ipc = fd; else ::close(fd);
-    }
-    return g_ipc >= 0;
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    snprintf(a.sun_path, sizeof a.sun_path, "%sdiscord-ipc-%d", dir.c_str(), i);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // Discord fermé : erreur, pas d'arrêt de Glass
+    if (connect(fd, (sockaddr*)&a, sizeof a) == 0) g_ipc[i] = fd; else ::close(fd);
+    return g_ipc[i] >= 0;
 }
-bool plat::ipcWrite(const void* p, size_t n) {
+bool plat::ipcWrite(int i, const void* p, size_t n) {
     for (ssize_t w; n; n -= w, p = (const char*)p + w)
-        if ((w = send(g_ipc, p, n, 0)) <= 0) return false;
+        if ((w = send(g_ipc[i], p, n, 0)) <= 0) return false;
     return true;
 }
-bool plat::ipcRead(void* p, size_t n) {
+bool plat::ipcRead(int i, void* p, size_t n) {
     for (ssize_t r; n; n -= r, p = (char*)p + r)
-        if ((r = recv(g_ipc, p, n, 0)) <= 0) return false;
+        if ((r = recv(g_ipc[i], p, n, 0)) <= 0) return false;
     return true;
 }
-void plat::ipcClose() { if (g_ipc >= 0) ::close(g_ipc); g_ipc = -1; }
+void plat::ipcClose(int i) { if (g_ipc[i] >= 0) ::close(g_ipc[i]); g_ipc[i] = -1; }
 
 // ---------- lecteurs officiels (Spotify, Apple Music) : pages web dans des WKWebView ----------
 // shortcut: dépend du DRM du WKWebView ; s'il refuse, le lecteur signale une erreur et Glass joue via YouTube (mode Auto).

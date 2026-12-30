@@ -395,20 +395,20 @@ struct EqMFT : IMFTransform {
 
 void plat::setEq(const float* gains, bool on) { eq::set(gains, on); }
 
-// ---------- Discord : canal nommé local ----------
-static HANDLE g_ipc = INVALID_HANDLE_VALUE;
-bool plat::ipcOpen() {
-    for (int i = 0; i < 10 && g_ipc == INVALID_HANDLE_VALUE; i++)
-        g_ipc = CreateFileW((L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i)).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-    return g_ipc != INVALID_HANDLE_VALUE;
+// ---------- Discord : canaux nommés locaux, un par Discord ouvert (normal, Canary...) ----------
+static HANDLE g_ipc[10];  // nullptr = fermé
+bool plat::ipcOpen(int i) {
+    HANDLE h = CreateFileW((L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i)).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    g_ipc[i] = h == INVALID_HANDLE_VALUE ? nullptr : h;
+    return g_ipc[i] != nullptr;
 }
-bool plat::ipcWrite(const void* p, size_t n) { DWORD w; return WriteFile(g_ipc, p, (DWORD)n, &w, nullptr) && w == n; }
-bool plat::ipcRead(void* p, size_t n) {
+bool plat::ipcWrite(int i, const void* p, size_t n) { DWORD w; return WriteFile(g_ipc[i], p, (DWORD)n, &w, nullptr) && w == n; }
+bool plat::ipcRead(int i, void* p, size_t n) {
     for (DWORD r; n; n -= r, p = (char*)p + r)
-        if (!ReadFile(g_ipc, p, (DWORD)n, &r, nullptr) || !r) return false;
+        if (!ReadFile(g_ipc[i], p, (DWORD)n, &r, nullptr) || !r) return false;
     return true;
 }
-void plat::ipcClose() { if (g_ipc != INVALID_HANDLE_VALUE) CloseHandle(g_ipc); g_ipc = INVALID_HANDLE_VALUE; }
+void plat::ipcClose(int i) { if (g_ipc[i]) CloseHandle(g_ipc[i]); g_ipc[i] = nullptr; }
 
 struct Notify : IMFMediaEngineNotify {  // fin de piste / erreur : on réveille la boucle principale
     STDMETHODIMP QueryInterface(REFIID r, void** p) override {
