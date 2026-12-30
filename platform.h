@@ -62,6 +62,7 @@ void webShow(int id, bool show);                // fenêtre visible (connexion a
 // images RGBA (côté le plus long = size) : http..., fichier, "thumb:<audio>", "icon:"
 bool decodeImage(const std::string& src, int size, std::vector<uint8_t>& px, int& w, int& h);
 ImTextureID makeTexture(const uint8_t* px, int w, int h);  // thread de la fenêtre
+void freeTexture(ImTextureID id);                          // idem
 void loadFonts(ImFont** regular, ImFont** bold, ImFont** icons);
 ImFont* loadFont(const std::string& path);  // un fichier de police (UTF-8) + les polices de secours (CJK, symboles) ; nullptr si illisible
 
@@ -114,8 +115,12 @@ void frame();     // construit l'interface (entre NewFrame et Render)
 void dropped(const std::vector<fs::path>& paths);
 void onWeb(int id, const std::string& msg);  // msg {"t":"hidden"} : l'utilisateur a fermé la fenêtre de connexion
 void media(int cmd);
-void desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens);  // dessine le bureau ; screens : écrans (x, y, w, h), le principal d'abord
-int desktopFps();  // images par seconde voulues pour le bureau  // 1 lecture/pause, 2 suivant, 3 précédent
+void desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still);  // dessine le bureau ; screens : écrans (x, y, w, h), le principal d'abord  ; seen : parties pas cachées par une fenêtre ; still : image gardée figée, sans paroles
+int desktopFps();  // images par seconde voulues pour le bureau
+bool gamePause();  // figer le bureau pendant un jeu en plein écran ?
+struct Overlay { bool show = false, draw = false; int pos = 0, waitMs = 1000; float scale = 1; };  // pos : 0 à 5, haut puis bas, gauche / centre / droite
+Overlay overlay(bool game, bool front);  // que faire du bandeau par-dessus les jeux
+void overlayFrame(ImDrawList* dl, ImVec2 size, float s);
 bool caption(float x, float y, float w, float h);  // zone qui déplace la fenêtre
 bool mini();
 bool trayOn();

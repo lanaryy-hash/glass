@@ -24,7 +24,7 @@ jobs:
           cmake -S . -B build -DGLASS_VERSION=${{ env.GLASS_VERSION }}
           cmake --build build --config Release
           Copy-Item engine/target/release/glass-engine.exe build/Release/
-          Compress-Archive -Path build/Release/Glass.exe, build/Release/glass-engine.exe, build/Release/Glass.pdb -DestinationPath Glass-windows.zip
+          Compress-Archive -Path build/Release/Glass.exe, build/Release/GlassPlayer.exe, build/Release/glass-engine.exe, build/Release/Glass.pdb -DestinationPath Glass-windows.zip
 
       - uses: actions/upload-artifact@v4
         with:

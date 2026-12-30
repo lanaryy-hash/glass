@@ -375,7 +375,7 @@ async fn main() {
 
     let mut fresh = false;  // connexion faite à l'instant dans le navigateur
     let mut creds = cache.as_ref().and_then(Cache::credentials);
-    let session = loop {
+    let mut session = loop {
         let c = match creds.take() {
             Some(c) => c,
             None => {
@@ -422,6 +422,13 @@ async fn main() {
     while let Some(line) = cmds.recv().await {
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        // coupure du réseau, PC sorti de veille : librespot ne réutilise pas une session perdue, il en faut une neuve
+        if session.is_invalid() && matches!(v["cmd"].as_str(), Some("library" | "tracks" | "lyrics")) {
+            if let Some(c) = cache.as_ref().and_then(Cache::credentials) {
+                let n = Session::new(config.clone(), cache.clone());
+                if let Ok(Ok(())) = tokio::time::timeout(std::time::Duration::from_secs(15), n.connect(c, true)).await { session = n; }
+            }
+        }
         match v["cmd"].as_str().unwrap_or("") {
             "library" => { tokio::spawn(load_library(session.clone())); }
             "tracks" => { tokio::spawn(load_tracks(session.clone(), s("uri"))); }

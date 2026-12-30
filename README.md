@@ -16,7 +16,7 @@ Installed copies update themselves: an **Update available** button appears in th
 
 | Source | Sound |
 | --- | --- |
-| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). With **Spotify Free**, sign in once (Settings > Playback): Glass plays through Spotify's own web player, hidden (Spotify's ads play as usual); until then the sound comes from YouTube. Connect once in Settings > Playback: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
+| Spotify tracks | The official Spotify Web Player, hidden inside Glass (real versions, Premium). With **Spotify Free**, sign in once (Settings > Accounts): Glass plays through Spotify's own web player, hidden (Spotify's ads play as usual); until then the sound comes from YouTube. Connect once in Settings > Accounts: create an app on developer.spotify.com and tick *Web API* and *Web Playback SDK*. |
 | Apple Music | The official music.apple.com player, hidden inside Glass (subscription needed for full songs). Without an account, paste a playlist or album link: the sound then comes from YouTube. |
 | SoundCloud | Directly from SoundCloud (no account; Go+ tracks only give the 30 s preview). |
 | YouTube / YouTube Music | Playlists, videos, albums and channels, through [yt-dlp](https://github.com/yt-dlp/yt-dlp) (installed automatically). |
@@ -43,21 +43,22 @@ In **Auto** mode Glass uses the official player when it can and falls back to Yo
 - **For you** — on Home, a new playlist every day: songs like your top artists of the month that you've never played.
 - **Visualizer backgrounds** — Settings > Background > *Visualizer*: circles, waves or particles dancing to the music (to the real sound on Windows).
 - **Desktop stats** (Windows) — a card on your desktop with your minutes listened today, top artist of the day and listening streak.
-- **Desktop lyrics** (Windows) — the line being sung, big on your wallpaper, with the next one below.
-- **Listen together** — start a session (Settings > Playback) and give your code: a friend's Glass plays the same song at the same moment (through the free ntfy.sh relay).
+- **Desktop lyrics** (Windows) — the line being sung, big on your wallpaper, with the next one below: position, size, colors (theme or album) and animation of your choice. Or the full-screen look: the big cover on the left, all the lyrics on the right.
+- **Games** (Windows) — Settings > Desktop & games: the animated wallpaper and the desktop lyrics stop while a game is in full screen, and an optional overlay shows the song and the line being sung over a borderless game (the mouse goes through it).
+- **Listen together** — start a session (Settings > Discord & friends) and give your code: a friend's Glass plays the same song at the same moment (through the free ntfy.sh relay).
 - **Duplicates** — a button on each playlist shows the songs that are in it twice; one click keeps one of each in your own playlists.
 - **Global shortcuts** (Windows) — your own key combos for play/pause, next, previous, like and the mini player, even when Glass is in the background.
 - **Mini player** (Ctrl+M) — blurred cover background, karaoke lyrics, mouse wheel for volume.
 - **Themes** — 18 built-in themes (including Evangelion and Code Geass with real wallpapers), animated backgrounds and particles, neon glow, accent color from the cover. Save your own themes and share them as `.glasstheme` files, or publish them in the **community gallery** (Settings > Themes > Community themes / Share my theme).
-- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 21 animated styles by theme — Music (Cover: your song's cover drawn in characters, Equalizer), Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (DNA, the spinning Donut, Plasma). On Windows they react to the music your PC plays (pulse on the bass, faster when it's loud; the Equalizer shows the real spectrum). Pick the characters (ASCII, Katakana, Binary, Blocks), the color (including *Album colors*: the two main colors of the cover), size, speed and intensity. Shown behind the lyrics in full screen. On Windows, also as an **animated desktop wallpaper** behind your icons.
+- **ASCII art backgrounds** — Settings > Background > *ASCII art*: 21 animated styles by theme — Music (Cover: your song's cover drawn in characters, Equalizer), Space (Saturn, Galaxy, Black hole, Starfield), Japanese (Fuji, Neo Tokyo, Lanterns), Futuristic (Synthwave, Hyperspace, Globe, Tunnel, Rain), Nature (Storm, Fire, Ocean, Aurora), Special (DNA, the spinning Donut, Plasma). On Windows they react to the music your PC plays (pulse on the bass, faster when it's loud; the Equalizer shows the real spectrum). Pick the characters (ASCII, Katakana, Binary, Blocks), the color (including *Album colors*: the two main colors of the cover), size, speed and intensity. Shown behind the lyrics in full screen. On Windows, any Glass background (these ones, Neon, Aurora, Halloween, the anime wallpapers...) can also be your **desktop wallpaper**, animated, behind your icons.
 - **Covers** — right-click a song or playlist > *Change cover*, with a search on [COV](https://covers.musichoarders.xyz).
-- **Logo** — Settings > Logo: pick one of the Glass logos or your own image.
-- **Discord** — "Listening to" status on your profile, with a *Get Glass* button and, if you turn it on, the lyrics line being sung. When the sound comes from Spotify, Discord shows Spotify; Settings > Playback > *Glass instead of Spotify* shows Glass (also turn off the Spotify status in Discord > Settings > Connected apps). Works with several Discord apps open at once.
+- **Logo** — Settings > Appearance: pick one of the Glass logos or your own image.
+- **Discord** — "Listening to" status on your profile, with a *Get Glass* button and, if you turn it on, the lyrics line being sung. When the sound comes from Spotify, Discord shows Spotify; Settings > Discord & friends > *Glass instead of Spotify* shows Glass (also turn off the Spotify status in Discord > Settings > Connected apps). Works with several Discord apps open at once.
 - **Notifications** — on song change (when Glass isn't in front), with the cover; on Windows also Previous / Pause / Next buttons. Song and cover in the Windows media overlay.
 - **Vinyl mode** — in full screen, the cover becomes a spinning record with a tonearm that follows the song; the record is swapped on each new song.
 - **Day and night themes** — Settings > Themes: one theme for the day, another for the night, switched at the hours you choose.
 - **Undo** (Ctrl+Z) — brings back a removed song, a deleted playlist, a cleared queue or a deleted theme.
-- **Full backup** — Settings > Window and system: one file with your settings, playlists, themes, lyrics and listening history, to get everything back on another computer (accounts and music files not included).
+- **Full backup** — Settings > System: one file with your settings, playlists, themes, lyrics and listening history, to get everything back on another computer (accounts and music files not included).
 - **More** — crossfade, radio when a list ends, sleep timer, playback speed, queue, offline downloads, media keys, tray icon, start with Windows.
 
 Shortcuts: Space, Ctrl+arrows, Ctrl+K (quick search), Ctrl+Z (undo), Ctrl+F, Ctrl+L, Ctrl+Q (queue), Ctrl+M (mini player), Alt+arrows (back / forward). On Mac use Cmd.

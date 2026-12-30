@@ -9,6 +9,7 @@
 #include <dbghelp.h>
 #include <d3d11.h>
 #include <dxgi1_3.h>
+#include <dcomp.h>
 #include <dwmapi.h>
 #include <timeapi.h>
 #include <wininet.h>
@@ -57,7 +58,12 @@ static ID3D11Device* g_dev;
 static std::atomic<bool> g_wakePending{false};
 static double g_lastInput = 0;
 
-static double nowS() { return GetTickCount64() / 1000.0; }
+static double nowS() {
+    static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return 1.0 / q.QuadPart; }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);  // GetTickCount64 avance par pas de 15,6 ms : images irrégulières
+    return c.QuadPart * f;
+}
 static std::wstring widen(const std::string& s) {
     std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0), 0);
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), (int)w.size());
@@ -642,6 +648,7 @@ bool plat::decodeImage(const std::string& s, int size, std::vector<uint8_t>& px,
     return ok;
 }
 
+void plat::freeTexture(ImTextureID id) { if (id) ((ID3D11ShaderResourceView*)id)->Release(); }
 ImTextureID plat::makeTexture(const uint8_t* px, int w, int h) {
     D3D11_TEXTURE2D_DESC d{(UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
     D3D11_SUBRESOURCE_DATA init{px, (UINT)w * 4, 0};
@@ -912,8 +919,9 @@ static fs::path logoPng() {
 // (Seelen UI...) y prennent le logo au lieu du registre. Réécrit seulement s'il manque ou pointe vers une autre copie de Glass.
 static void startMenuShortcut() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    wchar_t exe[MAX_PATH] = {}, cur[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring app = (g_bin / "Glass.exe").wstring();
+    const wchar_t* exe = app.c_str();
+    wchar_t cur[MAX_PATH] = {};
     PWSTR dir = nullptr; IShellLinkW* ln = nullptr; IPersistFile* pf = nullptr; IPropertyStore* ps = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &dir)) && SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&ln)))
         && SUCCEEDED(ln->QueryInterface(IID_PPV_ARGS(&pf)))) {
@@ -1076,8 +1084,8 @@ static void showWindowAgain() {
     SetForegroundWindow(g_hwnd);
 }
 
-static HWND findGlassOf(const wchar_t* exe) {  // fenêtre (même cachée près de l'horloge) du Glass lancé depuis ce fichier
-    struct Q { const wchar_t* exe; HWND found; } q{exe, nullptr};
+static HWND findGlassHere() {  // fenêtre (même cachée près de l'horloge) du Glass lancé depuis ce dossier
+    struct Q { HWND found; } q{nullptr};
     EnumWindows([](HWND h, LPARAM p) -> BOOL {
         auto& q = *(Q*)p;
         wchar_t cls[16], path[MAX_PATH];
@@ -1085,7 +1093,7 @@ static HWND findGlassOf(const wchar_t* exe) {  // fenêtre (même cachée près 
         if (!GetClassNameW(h, cls, 16) || wcscmp(cls, L"Glass")) return TRUE;
         GetWindowThreadProcessId(h, &pid);
         HANDLE pr = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        bool same = pr && QueryFullProcessImageNameW(pr, 0, path, &n) && !_wcsicmp(path, q.exe);
+        bool same = pr && QueryFullProcessImageNameW(pr, 0, path, &n) && !_wcsicmp(fs::path(path).parent_path().c_str(), g_bin.c_str());
         if (pr) CloseHandle(pr);
         if (same) q.found = h;
         return !same;
@@ -1100,7 +1108,7 @@ static HANDLE g_frameWait;  // signalé quand le compositeur peut prendre une no
 static const UINT kSwapFlags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 // ---------- fond d'écran animé : une fenêtre glissée derrière les icônes du bureau (WorkerW), dessinée ~30 fois par seconde ----------
-static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; std::vector<ImVec4> mons; } g_desk;
+static struct Desk { HWND hwnd = nullptr; IDXGISwapChain* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, h = 0; double last = 0; std::vector<ImVec4> mons; bool still = false, hidden = false; } g_desk;
 static HWND deskParent() {
     HWND progman = FindWindowW(L"Progman", nullptr);
     if (!progman) return nullptr;
@@ -1152,17 +1160,83 @@ void plat::setDesktopBg(bool on) {
     ID3D11Texture2D* bb = nullptr;
     if (g_desk.swap && SUCCEEDED(g_desk.swap->GetBuffer(0, IID_PPV_ARGS(&bb)))) { g_dev->CreateRenderTargetView(bb, nullptr, &g_desk.rtv); bb->Release(); }
 }
-static void deskRender() {  // une liste de dessin à part, rendue dans la fenêtre du bureau (même si Glass est réduit)
-    if (!g_desk.rtv || ImGui::GetFrameCount() == 0) return;
-    double t = nowS();
-    if (t - g_desk.last < 1.0 / std::max(1, app::desktopFps()) - 0.005) return;
-    g_desk.last = t;
+// Écran couvert par un jeu (ou une vidéo) en plein écran, nullptr sinon. Vérifié 4 fois par seconde au plus.
+static HMONITOR gameScreen() {
+    static double last = -1;
+    static HMONITOR found = nullptr;
+    if (nowS() - last < 0.25) return found;
+    last = nowS(); found = nullptr;
+    HWND h = GetForegroundWindow();
+    DWORD pid = 0;
+    if (!h || !IsWindowVisible(h) || !GetWindowThreadProcessId(h, &pid) || pid == GetCurrentProcessId()) return found;
+    LONG st = GetWindowLongW(h, GWL_STYLE), ex = GetWindowLongW(h, GWL_EXSTYLE);
+    if ((st & WS_CAPTION) == WS_CAPTION || (ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))) return found;  // fenêtre agrandie (barre des tâches masquée), bureau, docks
+    wchar_t cls[64] = L"";
+    GetClassNameW(h, cls, 64);
+    if (!wcscmp(cls, L"Progman") || !wcscmp(cls, L"WorkerW")) return found;
+    RECT r;
+    HMONITOR m = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof mi};
+    if (GetWindowRect(h, &r) && GetMonitorInfoW(m, &mi) && r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom) found = m;
+    return found;
+}
+
+// Fenêtres opaques placées devant (toutes, ou seulement celles au-dessus de "stop") : ce qu'elles cachent n'a pas besoin d'être dessiné.
+static std::vector<RECT> coveringWindows(HWND stop) {
+    struct Ctx { HWND stop; std::vector<RECT> v; } c{stop, {}};
+    EnumWindows([](HWND w, LPARAM lp) -> BOOL {
+        Ctx& c = *(Ctx*)lp;
+        if (w == c.stop) return FALSE;
+        if (!IsWindowVisible(w) || IsIconic(w)) return TRUE;
+        // calques, barres, superpositions : peuvent être transparentes, elles ne cachent rien
+        if (GetWindowLongW(w, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP)) return TRUE;
+        RECT r;
+        if (!GetWindowRect(w, &r) || r.right - r.left < 300 || r.bottom - r.top < 150) return TRUE;
+        int cloaked = 0;  // autre bureau virtuel, application du Store en veille
+        if (SUCCEEDED(DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof cloaked)) && cloaked) return TRUE;
+        wchar_t cls[64] = L"";
+        GetClassNameW(w, cls, 64);
+        for (const wchar_t* k : {L"Progman", L"WorkerW", L"Windows.UI.Core.CoreWindow", L"CASCADIA_HOSTING_WINDOW_CLASS"}) if (!wcscmp(cls, k)) return TRUE;  // bureau, menu Démarrer, terminal (parfois transparent)
+        c.v.push_back(r);
+        return TRUE;
+    }, (LPARAM)&c);
+    return c.v;
+}
+static bool inside(const RECT& k, const std::vector<RECT>& over) {  // k entièrement caché par une seule fenêtre
+    for (const RECT& r : over) if (r.left <= k.left && r.top <= k.top && r.right >= k.right && r.bottom >= k.bottom) return true;
+    return false;
+}
+static std::vector<ImVec4> deskSeen() {  // parties du bureau encore visibles : écrans entiers, ou la bande de la barre des tâches (translucide) sous une fenêtre agrandie
+    std::vector<ImVec4> seen;
+    const std::vector<RECT> over = coveringWindows(nullptr);
+    const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    for (const ImVec4& m : g_desk.mons) {
+        MONITORINFO mi{sizeof mi};
+        if (!GetMonitorInfoW(MonitorFromPoint({(LONG)(m.x + m.z / 2) + vx, (LONG)(m.y + m.w / 2) + vy}, MONITOR_DEFAULTTONEAREST), &mi) || !inside(mi.rcWork, over)) { seen.push_back(m); continue; }
+        if (inside(mi.rcMonitor, over)) continue;
+        const RECT &a = mi.rcMonitor, &w = mi.rcWork;
+        for (const RECT& r : {RECT{a.left, a.top, a.right, w.top}, RECT{a.left, w.bottom, a.right, a.bottom}, RECT{a.left, w.top, w.left, w.bottom}, RECT{w.right, w.top, a.right, w.bottom}})
+            if (r.right > r.left && r.bottom > r.top) seen.push_back({(float)(r.left - vx), (float)(r.top - vy), (float)(r.right - r.left), (float)(r.bottom - r.top)});
+    }
+    return seen;
+}
+static bool glassShown() {  // la fenêtre se voit : ni réduite, ni entièrement cachée derrière une autre
+    if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd)) return false;
+    if (GetForegroundWindow() == g_hwnd) return true;
+    static double at = 0;
+    static bool seen = true;
+    RECT r;
+    if (nowS() - at > 0.05) { at = nowS(); seen = !GetWindowRect(g_hwnd, &r) || !inside(r, coveringWindows(g_hwnd)); }  // 20 fois par seconde au plus
+    return seen;
+}
+
+// Une liste de dessin à part, rendue dans une autre fenêtre que celle de Glass (même si Glass est réduit).
+static void renderTo(ID3D11RenderTargetView* rtv, IDXGISwapChain* swap, ImVec2 size, UINT sync, const std::function<void(ImDrawList*)>& draw) {
     static ImDrawList* dl = new ImDrawList(ImGui::GetDrawListSharedData());
-    ImVec2 size{(float)g_desk.w, (float)g_desk.h};
     dl->_ResetForNewFrame();
     dl->PushTexture(ImGui::GetIO().Fonts->TexRef);
     dl->PushClipRect({0, 0}, size);
-    app::desktopFrame(dl, size, g_desk.mons);
+    draw(dl);
     dl->PopClipRect();
     dl->PopTexture();
     ImDrawData dd;
@@ -1170,11 +1244,75 @@ static void deskRender() {  // une liste de dessin à part, rendue dans la fenê
     dd.TotalVtxCount = dl->VtxBuffer.Size; dd.TotalIdxCount = dl->IdxBuffer.Size;
     dd.DisplayPos = {0, 0}; dd.DisplaySize = size; dd.FramebufferScale = {1, 1};
     dd.Textures = &ImGui::GetIO().Fonts->TexList;  // la liste à jour : celle de GetPlatformIO() ne suit que les images de la fenêtre (lettres absentes quand Glass est réduit)
-    const float clear[4] = {0, 0, 0, 1};
-    g_ctx->OMSetRenderTargets(1, &g_desk.rtv, nullptr);
-    g_ctx->ClearRenderTargetView(g_desk.rtv, clear);
+    const float clear[4] = {0, 0, 0, 0};
+    g_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    g_ctx->ClearRenderTargetView(rtv, clear);
     ImGui_ImplDX11_RenderDrawData(&dd);
-    g_desk.swap->Present(1, 0);
+    swap->Present(sync, 0);
+}
+
+static void deskRender() {
+    if (!g_desk.rtv || ImGui::GetFrameCount() == 0) return;
+    bool still = gameScreen() && app::gamePause();
+    if (still && g_desk.still) return;  // jeu en plein écran : plus rien à dessiner
+    double t = nowS();
+    if (still == g_desk.still && t - g_desk.last < (g_desk.hidden ? 0.1 : 1.0 / std::max(1, app::desktopFps())) - 0.005) return;
+    g_desk.last = t; g_desk.still = still;
+    const std::vector<ImVec4> seen = still ? g_desk.mons : deskSeen();  // image figée : entière, elle reste en place au retour du jeu
+    if ((g_desk.hidden = seen.empty())) return;  // tout est caché derrière des fenêtres : la dernière image reste en place
+    ImVec2 size{(float)g_desk.w, (float)g_desk.h};
+    renderTo(g_desk.rtv, g_desk.swap, size, 1, [&](ImDrawList* dl) { app::desktopFrame(dl, size, g_desk.mons, seen, still); });
+}
+
+// ---------- bandeau par-dessus les jeux : petite fenêtre transparente (DirectComposition), traversée par la souris ; rien n'est injecté dans le jeu ----------
+static struct Over { HWND hwnd = nullptr; IDXGISwapChain1* swap = nullptr; ID3D11RenderTargetView* rtv = nullptr; IDCompositionDevice* dev = nullptr; IDCompositionTarget* tgt = nullptr; IDCompositionVisual* vis = nullptr;
+                     int w = 0, h = 0; float s = 0; bool shown = false; } g_over;
+static void overlayClose() {
+    for (IUnknown* x : {(IUnknown*)g_over.rtv, (IUnknown*)g_over.vis, (IUnknown*)g_over.tgt, (IUnknown*)g_over.dev, (IUnknown*)g_over.swap}) if (x) x->Release();
+    if (g_over.hwnd) DestroyWindow(g_over.hwnd);
+    g_over = {};
+}
+static bool overlayOpen(float s) {
+    static bool reg = [] { WNDCLASSW wc{}; wc.lpfnWndProc = DefWindowProcW; wc.hInstance = GetModuleHandleW(nullptr); wc.lpszClassName = L"GlassOverlay"; return RegisterClassW(&wc) != 0; }();
+    (void)reg;
+    overlayClose();
+    g_over.s = s; g_over.w = (int)(560 * s); g_over.h = (int)(72 * s);
+    g_over.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, L"GlassOverlay", L"", WS_POPUP, 0, 0, g_over.w, g_over.h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!g_over.hwnd) return false;
+    SetLayeredWindowAttributes(g_over.hwnd, 0, 255, LWA_ALPHA);
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIDevice> dd; ComPtr<IDXGIAdapter> ad; ComPtr<IDXGIFactory2> f; ComPtr<ID3D11Texture2D> bb;
+    DXGI_SWAP_CHAIN_DESC1 sd{};
+    sd.Width = g_over.w; sd.Height = g_over.h; sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM; sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    if (FAILED(g_dev->QueryInterface(IID_PPV_ARGS(&dd))) || FAILED(dd->GetAdapter(&ad)) || FAILED(ad->GetParent(IID_PPV_ARGS(&f))) || FAILED(f->CreateSwapChainForComposition(g_dev, &sd, nullptr, &g_over.swap)) ||
+        FAILED(g_over.swap->GetBuffer(0, IID_PPV_ARGS(&bb))) || FAILED(g_dev->CreateRenderTargetView(bb.Get(), nullptr, &g_over.rtv)) ||
+        FAILED(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&g_over.dev))) || FAILED(g_over.dev->CreateTargetForHwnd(g_over.hwnd, TRUE, &g_over.tgt)) || FAILED(g_over.dev->CreateVisual(&g_over.vis))) return false;
+    g_over.vis->SetContent(g_over.swap); g_over.tgt->SetRoot(g_over.vis); g_over.dev->Commit();
+    return true;
+}
+static int overlayRender() {  // délai avant la prochaine vérification, -1 = rien à surveiller
+    static bool broken = false;
+    if (broken || ImGui::GetFrameCount() == 0) return -1;
+    HMONITOR game = gameScreen();
+    app::Overlay o = app::overlay(game != nullptr, GetForegroundWindow() == g_hwnd);
+    if (!o.show) { if (g_over.shown) { ShowWindow(g_over.hwnd, SW_HIDE); g_over.shown = false; } return -1; }
+    MONITORINFO mi{sizeof mi};
+    GetMonitorInfoW(game ? game : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY), &mi);
+    RECT m = game ? mi.rcMonitor : mi.rcWork;
+    float s = std::max(1.f, std::min(mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top) / 1080.f) * o.scale;
+    bool fresh = !g_over.shown;
+    if (!g_over.hwnd || std::fabs(s - g_over.s) > 0.01f) { if (!overlayOpen(s)) { overlayClose(); broken = true; return -1; } fresh = true; }
+    static int pos = -1;
+    if (fresh || o.draw || pos != o.pos) {
+        pos = o.pos;
+        int gap = (int)(18 * s), col = pos % 3, x = col == 0 ? m.left + gap : col == 1 ? (m.left + m.right - g_over.w) / 2 : m.right - g_over.w - gap;
+        SetWindowPos(g_over.hwnd, HWND_TOPMOST, x, pos < 3 ? m.top + gap : m.bottom - g_over.h - gap, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);  // repassé devant à chaque phrase
+        g_over.shown = true;
+        ImVec2 size{(float)g_over.w, (float)g_over.h};
+        renderTo(g_over.rtv, g_over.swap, size, 0, [&](ImDrawList* dl) { app::overlayFrame(dl, size, s); });
+    }
+    return o.waitMs;
 }
 static ID3D11RenderTargetView* g_rtv;
 static UINT g_resizeW, g_resizeH;
@@ -1303,14 +1441,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     g_dir = g_bin = fs::path(exe).parent_path();
+    // Discord prend « Glass\Glass.exe » pour un jeu du même nom : Glass.exe ne fait qu'ouvrir sa copie GlassPlayer.exe, livrée à côté.
+    // Glass.exe doit rester : les raccourcis, le démarrage avec Windows et les mises à jour des anciennes versions passent par lui.
+    if (fs::path player = g_bin / "GlassPlayer.exe"; _wcsicmp(exe, player.c_str()) && fs::exists(player)) {
+        std::wstring cmd = L"\"" + player.wstring() + L"\"" + (wcsstr(GetCommandLineW(), L"--after-update") ? L" --after-update" : L"");
+        STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, g_bin.c_str(), &si, &pi)) {
+            AllowSetForegroundWindow(pi.dwProcessId);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            return 0;
+        }
+    }
     {  // un seul Glass par dossier : relancer Glass remontre celui qui tourne (par ex. caché près de l'horloge)
-        std::wstring key = exe;
+        std::wstring key = (g_bin / "Glass.exe").wstring();  // le même nom que les anciennes versions : la mise à jour attend leur fermeture
         CharLowerW(key.data());
         HANDLE one = CreateMutexW(nullptr, FALSE, (L"Local\\Glass-" + std::to_wstring(std::hash<std::wstring>{}(key))).c_str());
         if (GetLastError() == ERROR_ALREADY_EXISTS) {
             if (wcsstr(GetCommandLineW(), L"--after-update")) WaitForSingleObject(one, 15000);  // l'ancienne version se ferme
             else {
-                if (HWND other = findGlassOf(exe)) {
+                if (HWND other = findGlassHere()) {
                     DWORD pid; GetWindowThreadProcessId(other, &pid);
                     AllowSetForegroundWindow(pid);  // c'est toi qui as lancé Glass : il a le droit de passer devant
                     PostMessageW(other, WM_APP + 3, 0, 0);
@@ -1320,7 +1469,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         }
     }
     if (wcsstr(GetCommandLineW(), L"--after-update")) Sleep(1500);  // laisse l'ancienne version se fermer
-    for (const char* f : {"Glass.exe.old", "glass-engine.exe.old", "Glass.pdb.old"}) { std::error_code ec; fs::remove(g_bin / f, ec); }
+    for (const char* f : {"Glass.exe.old", "GlassPlayer.exe.old", "glass-engine.exe.old", "Glass.pdb.old"}) { std::error_code ec; fs::remove(g_bin / f, ec); }
     refreshPath();
 
     g_job = CreateJobObjectW(nullptr, nullptr);  // le moteur et yt-dlp meurent avec Glass
@@ -1375,30 +1524,44 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app::initUI();
 
     // Boucle à la demande : on ne redessine que s'il se passe quelque chose (0 % CPU au repos).
+    double last = 0;     // fin de la dernière image (ou dernier réveil si la fenêtre ne se voit pas)
+    bool wanted = true;  // une image est demandée
+    int ovWait = -1;     // bandeau par-dessus les jeux : délai avant sa prochaine vérification
     for (bool done = false; !done;) {
-        bool visible = IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd);
-        int t = app::timeoutMs(visible, GetForegroundWindow() == g_hwnd);
-        if (visible && nowS() - g_lastInput < 1.0) t = t < 0 ? 15 : std::min(t, 15);  // survol : fluide, plafonné à ~60 images/s
-        if (visible && g_resizeW) t = 15;
-        if (g_desk.hwnd) { int dt = 1000 / std::max(1, app::desktopFps()); t = t < 0 ? dt : std::min(t, dt); }  // bureau : ~30 images/s animé, 1/s pour la carte seule
-        // On ne redessine que pour : nos propres messages (souris, clavier, peinture), un réveil (WM_APP) ou le délai écoulé.
+        bool visible = glassShown();
+        int tm = app::timeoutMs(visible, GetForegroundWindow() == g_hwnd);
+        if (visible && nowS() - g_lastInput < 1.0) tm = tm < 0 ? 15 : std::min(tm, 15);  // survol : fluide, plafonné à ~60 images/s
+        if (visible && g_resizeW) tm = 15;
+        auto left = [&](double ms) { return std::max(0, (int)std::ceil(ms - (nowS() - last) * 1000)); };  // temps restant depuis la dernière image
+        int t = visible && wanted ? left(14.5) : tm < 0 ? -1 : left(tm);
+        if (g_desk.hwnd) { int dt = g_desk.still ? 1000 : g_desk.hidden ? 100 : 1000 / std::max(1, app::desktopFps()); t = t < 0 ? dt : std::min(t, dt); }  // bureau : ~30 images/s animé, 1/s immobile ou figé par un jeu ; caché : on regarde s'il réapparaît
+        if (ovWait >= 0) t = t < 0 ? ovWait : std::min(t, ovWait);
+        if (!visible && IsWindowVisible(g_hwnd) && !IsIconic(g_hwnd)) t = t < 0 ? 100 : std::min(t, 100);  // cachée derrière une autre : on regarde si elle réapparaît
+        // On ne redessine que pour : nos propres messages (souris, clavier, peinture), un réveil (WM_APP) ou le délai de la fenêtre écoulé (pas celui du bureau).
         // Le lecteur web poste beaucoup de messages internes sur ce thread : ils ne doivent pas déclencher d'image.
-        bool redraw = MsgWaitForMultipleObjectsEx(0, nullptr, t < 0 ? INFINITE : (DWORD)t, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT;
+        MsgWaitForMultipleObjectsEx(0, nullptr, t < 0 ? INFINITE : (DWORD)t, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg); DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
-            else if (msg.message == WM_APP) redraw = true;
+            else if (msg.message == WM_APP) wanted = true;
             else if (msg.hwnd == g_hwnd) {
-                redraw = true;
+                wanted = true;
                 if ((msg.message >= WM_MOUSEFIRST && msg.message <= WM_MOUSELAST) || (msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) || msg.message == WM_MOUSELEAVE || msg.message == WM_NCMOUSEMOVE)
                     g_lastInput = nowS();
             }
         }
         if (done) break;
+        bool was = visible;
+        visible = glassShown();
+        if ((tm >= 0 && !left(tm)) || (visible && !was)) wanted = true;
+        if (visible && wanted && !g_resizeW && left(14.5)) continue;  // trop tôt : la souris envoie jusqu'à 1000 messages/s
         deskRender();
+        ovWait = overlayRender();
         if (app::tick()) continue;  // une boîte de dialogue s'est ouverte
-        if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd) || !(redraw || g_resizeW)) continue;
+        if (!visible) { if (wanted) last = nowS(); wanted = false; continue; }
+        if (!wanted && !g_resizeW) continue;
+        wanted = false;
         if (g_resizeW) {
             g_rtv->Release();
             g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, kSwapFlags);  // mêmes options qu'à la création
@@ -1413,9 +1576,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g_ctx->ClearRenderTargetView(g_rtv, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_swap->Present(1, 0);
+        last = nowS();
     }
 
     showTray(false);
+    overlayClose();
     plat::setDesktopBg(false);  // l'image du bureau revient
     timeEndPeriod(1);
     if (g_engIn) CloseHandle(g_engIn);  // le moteur s'arrête seul
@@ -1638,10 +1803,11 @@ void loopback() {
             bool isFloat = wf->wBitsPerSample == 32;  // format de mixage : flottant 32 bits presque toujours
             int ch = std::max<int>(1, wf->nChannels);
             float sr = (float)wf->nSamplesPerSec;
+            int quiet = 0;
             while (msNow() - g_specWant < 2000) {
                 Sleep(16);
                 UINT32 n = 0;
-                bool err = false;
+                bool err = false, got = false;
                 while (true) {
                     HRESULT hr = cc->GetNextPacketSize(&n);
                     if (FAILED(hr)) { err = true; break; }  // casque débranché, autre sortie : on rouvre
@@ -1655,8 +1821,16 @@ void loopback() {
                         ring.push_back(m / ch);
                     }
                     cc->ReleaseBuffer(frames);
+                    got = true;
                 }
                 if (err) break;
+                if (got) quiet = 0;
+                else {  // aucun son nouveau : rien à analyser ; après 80 ms de silence, les barres retombent
+                    if (++quiet < 5) continue;
+                    std::lock_guard lk(g_specMx);
+                    for (int b = 0; b < 16; b++) g_spec[b] = smooth[b] *= 0.82f;
+                    continue;
+                }
                 if (ring.size() > (size_t)N * 4) ring.erase(ring.begin(), ring.end() - N);
                 if (ring.size() < (size_t)N) continue;
                 std::vector<float> re(ring.end() - N, ring.end()), im(N, 0.f);

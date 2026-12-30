@@ -69,7 +69,11 @@ struct Settings {
     std::string lyricsTr;                        // traduction des paroles : code de langue ("" = aucune)
     bool deskStats = false;                      // carte de stats du jour sur le bureau Windows
     bool deskLyrics = false;                     // paroles en direct sur le bureau Windows
-    bool deskBg = false;                         // fond ASCII animé sur le bureau Windows
+    int deskLyrMode = 0;                         // 0 la phrase chantée, 1 la pochette et toutes les paroles (comme le lecteur plein écran)
+    int deskLyrPos = 0, deskLyrSize = 100, deskLyrColor = 0, deskLyrStyle = 0;  // position (bas, milieu, haut), %, couleurs (blanc, accent, album), animation (comme lyricsStyle)
+    bool gamePause = true;                       // bureau figé pendant un jeu en plein écran
+    int overlay = 0, ovPos = 0, ovSize = 100;    // titre et phrase par-dessus les jeux : 0 non, 1 plein écran, 2 toujours ; coin ; %
+    bool deskBg = false;                         // le fond de Glass, animé, sur le bureau Windows
     std::vector<int> hk = std::vector<int>(10, 0);  // raccourcis globaux : (modificateurs, touche ImGui) pour lecture, suivant, précédent, like, mini
     int lyricsStyle = 0;                         // ligne chantée : 0 classique, 1 machine à écrire, 2 vague, 3 glitch, 4 néon, 5 montée
     bool asciiReact = true;                      // fonds ASCII : réagissent au son qui sort du PC
@@ -121,6 +125,9 @@ static std::string g_status, g_user, g_view, g_wall;
 static bool g_engineOk = false, g_spReady = false;
 static bool g_anim = false;             // une animation demande l'image suivante
 static bool g_animBg = false;
+static bool g_animSlow = false;  // fond flou qui dérive lentement : 12 images/s suffisent
+static bool g_onDesk = false;    // en train de dessiner le bureau (pas la fenêtre)
+static int g_deskFps = 30;       // images par seconde utiles pour le fond du bureau : 30 animé, 12 dérive lente, 1 fixe
 
 // lecture : Glass gère la file d'attente pour toutes les sources
 static std::string g_plUri;             // liste d'où vient la lecture
@@ -231,6 +238,13 @@ static bool isApple(const std::string& uri) { return uri.rfind("https://music.ap
 static bool isAlbum(const std::string& uri) { return uri.rfind("spotify:album", 0) == 0 || uri.rfind("deezer:album:", 0) == 0 || (isApple(uri) && uri.find("/album/") != std::string::npos); }
 
 // ---------- persistance ----------
+static void writeFile(const fs::path& p, const std::string& s) {  // à côté puis renommé : coupure de courant ou Glass arrêté au milieu = l'ancien fichier reste entier
+    fs::path tmp = p; tmp += ".tmp";
+    { std::ofstream f(tmp, std::ios::binary); f << s; if (!f.flush()) return; }
+    std::error_code ec;
+    fs::rename(tmp, p, ec);
+    if (ec) std::ofstream(p, std::ios::binary) << s;  // remplacement refusé (antivirus...) : comme avant
+}
 static void saveSettings() {
     auto& s = g_set;
     json j = {{"asciiChars", s.asciiChars}, {"asciiColor", s.asciiColor}, {"asciiSize", s.asciiSize}, {"asciiSpeed", s.asciiSpeed}, {"asciiAlpha", s.asciiAlpha},
@@ -238,12 +252,13 @@ static void saveSettings() {
               {"accentRGB", {s.accent[0], s.accent[1], s.accent[2]}}, {"tint", {s.tint[0], s.tint[1], s.tint[2]}},
               {"glass", s.glass}, {"dim", s.dim}, {"tintAmt", s.tintAmt}, {"rounding", s.rounding}, {"textScale", s.textScale}, {"speed", s.speed}, {"vol", s.vol},
               {"mediaKeys", s.mediaKeys}, {"startup", s.startup}, {"animations", s.animations}, {"showAlbum", s.showAlbum}, {"tray", s.tray},
-              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
+              {"topmost", s.topmost}, {"lyricsCenter", s.lyricsCenter}, {"lyricsStyle", s.lyricsStyle}, {"spWeb", s.spWeb}, {"lyricsTr", s.lyricsTr}, {"deskBg", s.deskBg}, {"deskStats", s.deskStats}, {"deskLyrics", s.deskLyrics}, {"deskLyrMode", s.deskLyrMode}, {"deskLyrPos", s.deskLyrPos}, {"deskLyrSize", s.deskLyrSize}, {"deskLyrColor", s.deskLyrColor}, {"deskLyrStyle", s.deskLyrStyle},
+              {"gamePause", s.gamePause}, {"overlay", s.overlay}, {"ovPos", s.ovPos}, {"ovSize", s.ovSize}, {"hk", s.hk}, {"asciiReact", s.asciiReact}, {"stopAtEnd", s.stopAtEnd},
               {"neon", s.neon}, {"accentAuto", s.accentAuto}, {"autoLyrics", s.autoLyrics}, {"particles", s.particles}, {"pinned", s.pinned}, {"searchHist", s.searchHist}, {"apple", s.apple}, {"logo", s.logo}, {"alignLyrics", s.alignLyrics}, {"seenVersion", s.seenVersion}, {"halloween", s.halloween},
               {"fade", s.fade}, {"discord", s.discord}, {"discordSp", s.discordSp}, {"discordBtn", s.discordBtn}, {"discordLyrics", s.discordLyrics}, {"radio", s.radio}, {"wall", s.wall}, {"font", s.font},
               {"notify", s.notify}, {"notifyRel", s.notifyRel}, {"vinyl", s.vinyl}, {"dayNight", s.dayNight}, {"dayAt", s.dayAt}, {"nightAt", s.nightAt}, {"themeSlot", s.themeSlot}, {"dayTheme", s.dayTheme}, {"nightTheme", s.nightTheme},
               {"eq", std::vector<float>(s.eq, s.eq + 10)}, {"eqOn", s.eqOn}, {"eqPreset", s.eqPreset}};
-    std::ofstream((g_dir / "settings.json")) << j.dump(1);
+    writeFile(g_dir / "settings.json", j.dump(1));
 }
 static void loadSettings() {
     std::ifstream f((g_dir / "settings.json"));
@@ -258,7 +273,8 @@ static void loadSettings() {
     get("bg", s.bg); get("prefetch", s.prefetch); get("lyricsSize", s.lyricsSize); get("source2", s.source); get("density", s.density);
     get("glass", s.glass); get("dim", s.dim); get("tintAmt", s.tintAmt); get("rounding", s.rounding); get("textScale", s.textScale); get("speed", s.speed); get("vol", s.vol);
     get("mediaKeys", s.mediaKeys); get("startup", s.startup); get("animations", s.animations); get("showAlbum", s.showAlbum); get("tray", s.tray);
-    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
+    get("topmost", s.topmost); get("lyricsCenter", s.lyricsCenter); get("lyricsStyle", s.lyricsStyle); get("spWeb", s.spWeb); get("lyricsTr", s.lyricsTr); get("deskBg", s.deskBg); get("deskStats", s.deskStats); get("deskLyrics", s.deskLyrics); get("deskLyrMode", s.deskLyrMode); get("deskLyrPos", s.deskLyrPos); get("deskLyrSize", s.deskLyrSize); get("deskLyrColor", s.deskLyrColor); get("deskLyrStyle", s.deskLyrStyle);
+    get("gamePause", s.gamePause); get("overlay", s.overlay); get("ovPos", s.ovPos); get("ovSize", s.ovSize); get("hk", s.hk); s.hk.resize(10, 0); get("asciiReact", s.asciiReact);
     s.lyricsStyle = std::clamp(s.lyricsStyle, 0, 5); get("stopAtEnd", s.stopAtEnd);
     get("neon", s.neon); get("accentAuto", s.accentAuto); get("autoLyrics", s.autoLyrics); get("particles", s.particles); get("pinned", s.pinned); get("searchHist", s.searchHist); get("apple", s.apple); get("logo", s.logo); get("alignLyrics", s.alignLyrics); get("seenVersion", s.seenVersion); get("halloween", s.halloween); get("fade", s.fade); get("discord", s.discord); get("radio", s.radio); get("wall", s.wall); get("font", s.font); get("eqOn", s.eqOn); get("eqPreset", s.eqPreset);
     get("notify", s.notify); get("notifyRel", s.notifyRel); get("discordSp", s.discordSp); get("discordBtn", s.discordBtn); get("discordLyrics", s.discordLyrics); get("vinyl", s.vinyl); get("dayNight", s.dayNight); get("dayAt", s.dayAt); get("nightAt", s.nightAt); get("themeSlot", s.themeSlot); get("dayTheme", s.dayTheme); get("nightTheme", s.nightTheme);
@@ -284,19 +300,21 @@ static std::string radioName(const std::string& uri) {
     return n.empty() ? "Radio" : n;
 }
 static void saveLinks() {
-    std::ofstream f((g_dir / "playlists.txt"));
-    for (auto& l : g_lists) if (l.custom) f << l.uri << "\n";
+    std::string f;
+    for (auto& l : g_lists) if (l.custom) f += l.uri + "\n";
+    writeFile(g_dir / "playlists.txt", f);
 }
 static void saveLocal() {
-    std::ofstream f((g_dir / "local.txt"));
+    std::ostringstream f;
     if (List* l = findList("local"))
         for (auto& t : l->tracks) f << t.uri << '\t' << t.title << '\t' << t.artist << '\t' << t.album << '\t' << t.ms << '\n';
+    writeFile(g_dir / "local.txt", f.str());
 }
 static std::map<std::string, std::vector<Track>> g_extras;  // playlist Spotify -> sons ajoutés dans Glass seulement (extras.json)
 static void saveExtras() {
     json j = json::object();
     for (auto& [uri, ts] : g_extras) if (!ts.empty()) { json a = json::array(); for (auto& t : ts) a.push_back(trackJson(t)); j[uri] = a; }
-    std::ofstream(g_dir / "extras.json") << j.dump();
+    writeFile(g_dir / "extras.json", j.dump());
 }
 static bool isExtra(const std::string& list, const std::string& uri) {
     auto it = g_extras.find(list);
@@ -310,12 +328,12 @@ static void saveMine() {  // playlists créées dans Glass (dont Favoris et Réc
         for (auto& x : l.tracks) t.push_back(trackJson(x));
         a.push_back({{"uri", l.uri}, {"name", l.name}, {"image", l.image}, {"tracks", t}});
     }
-    std::ofstream((g_dir / "myplaylists.json")) << a.dump();
+    writeFile(g_dir / "myplaylists.json", a.dump());
 }
 static void saveOverrides() {
     json j = json::object();
     for (auto& [k, v] : g_over) j[k] = {{"name", v.first}, {"image", v.second}};
-    std::ofstream((g_dir / "overrides.json")) << j.dump(1);
+    writeFile(g_dir / "overrides.json", j.dump(1));
 }
 static void applyOverride(List& l) {
     auto it = g_over.find(l.uri);
@@ -404,7 +422,6 @@ static void loadSaved() {
 }
 
 static void send(const json& j);
-static std::string urlEnc(const std::string& s);
 // Modifie ton compte Spotify (Web API du lecteur officiel) ; la réponse revient dans onEngine (ev "api").
 // done : message si ça marche ; list : liste à recharger depuis Spotify si ça échoue.
 static void spWrite(const char* method, const std::string& path, const json& body, const std::string& done, const std::string& list) {
@@ -879,7 +896,6 @@ static Track spTrack(json t) {  // copie : champs absents = null
     return Track{jstr(t, "uri"), jstr(t, "name"), artists, jstr(t["album"], "name"), spImage(t["album"]["images"]), (int)jnum(t, "duration_ms")};
 }
 
-static std::string firstArtist(const std::string& a);
 // Titres Deezer (radios, mix) retrouvés sur Spotify : joués par le lecteur officiel au lieu de YouTube. g_mx tenu.
 static void amPost(const json& j);
 static void spMatch(const std::string& listUri) {
@@ -997,7 +1013,6 @@ static void loadCatalogList(List& l) {  // g_mx tenu : titres d'une page d'artis
 
 // ---------- moteur Spotify (glass-engine : bibliothèque, paroles, Web API) ----------
 static void send(const json& j) { plat::engineSend(j.dump() + "\n"); }
-static void amPost(const json& j);
 
 static bool deezerTrack(const json& x, Track& t);
 static void requestTracks(List& l) {
@@ -1111,7 +1126,7 @@ static void onEngine(const std::string& line) try {
             next.push_back(std::move(l));
         }
         for (auto& l : g_lists)
-            if ((l.custom || l.own || l.hidden || l.uri == "local" || isApple(l.uri)) && std::none_of(next.begin(), next.end(), [&](const List& x) { return x.uri == l.uri; })) next.push_back(std::move(l));
+            if ((l.custom || l.own || l.hidden || l.uri == "local" || isApple(l.uri) || g_scLists.count(l.uri)) && std::none_of(next.begin(), next.end(), [&](const List& x) { return x.uri == l.uri; })) next.push_back(std::move(l));
         g_lists = std::move(next);
     } else if (ev == "tracks") {
         if (List* l = findList(jstr(j, "uri"))) {
@@ -1195,7 +1210,7 @@ static void onEngine(const std::string& line) try {
             g_copy.busy = false;
             std::string why = jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg");
             if (st == 401 || st == 403) g_spEdit = false;  // fait apparaître « Allow changes »
-            g_status = st == 401 || st == 403 ? "Spotify refused the copy (" + why + "): Settings > Playback > \"Allow changes\"" : "Copy to Spotify: " + why;
+            g_status = st == 401 || st == 403 ? "Spotify refused the copy (" + why + "): Settings > Accounts > \"Allow changes\"" : "Copy to Spotify: " + why;
         } else if (step == "create") {
             std::string pid = j.contains("data") ? jstr(j["data"], "id") : "";
             if (pid.empty()) { g_copy.busy = false; g_status = "Copy to Spotify: no playlist id returned"; return; }
@@ -1216,7 +1231,7 @@ static void onEngine(const std::string& line) try {
         if (List* l = findList(jstr(id, "list"))) { l->requested = false; requestTracks(*l); }  // on reprend la vraie liste
         std::string why = jstr(j, "msg").empty() ? "error " + std::to_string(st) : jstr(j, "msg");
         if (st == 401 || st == 403) g_spEdit = false;  // fait apparaître « Allow changes »
-        g_status = st == 401 || st == 403 ? "Spotify refused (" + why + "): Settings > Playback > \"Allow changes\"" : "Spotify: " + why;
+        g_status = st == 401 || st == 403 ? "Spotify refused (" + why + "): Settings > Accounts > \"Allow changes\"" : "Spotify: " + why;
     } else if (ev == "api") {
         int st = (int)jnum(j, "status");
         if (st < 200 || st >= 300) {
@@ -1253,7 +1268,7 @@ static void logout() {  // oublie le compte Spotify et redemande la connexion
     std::string cid;
     { std::ifstream f(web); json j = json::parse(f, nullptr, false); if (j.is_object()) cid = jstr(j, "client_id"); }
     if (cid.empty()) fs::remove(web, ec); else std::ofstream(web) << json{{"client_id", cid}}.dump();
-    g_lists.erase(std::remove_if(g_lists.begin(), g_lists.end(), [](const List& l) { return !l.custom && !l.own && l.uri != "local" && !isApple(l.uri); }), g_lists.end());
+    g_lists.erase(std::remove_if(g_lists.begin(), g_lists.end(), [](const List& l) { return !l.custom && !l.own && l.uri != "local" && !isApple(l.uri) && !g_scLists.count(l.uri); }), g_lists.end());
     for (auto& l : g_lists) l.requested = false;
     g_spReady = g_webOk = false; g_user.clear();
     startEngine();
@@ -2007,7 +2022,7 @@ static void startTrack(const Track& t) {
     if (t.local) { stopSp(); audioPlay(t.uri); return; }
     bool spotify = t.uri.rfind("spotify:", 0) == 0, apple = t.uri.rfind("apple:song:", 0) == 0;
     bool ready = spotify ? (spWebMode() ? g_swAuth : g_sdkReady) : apple && g_amReady && g_amAuth && !g_amPreview;
-    if (spotify && spWebMode() && !g_swAuth && !g_swHint && g_set.source != 2) { g_swHint = true; g_status = "Spotify Free: sign in once in Settings > Playback for the real Spotify sound (YouTube meanwhile)"; }
+    if (spotify && spWebMode() && !g_swAuth && !g_swHint && g_set.source != 2) { g_swHint = true; g_status = "Spotify Free: sign in once in Settings > Accounts for the real Spotify sound (YouTube meanwhile)"; }
     if ((spotify || apple) && g_set.source != 2 && ready) {  // lecteur officiel : la vraie version (abonnement)
         plat::audioPause();
         bool web = spotify && spWebMode();
@@ -2025,7 +2040,7 @@ static void startTrack(const Track& t) {
     if ((spotify || apple) && g_set.source == 1) {  // officiel uniquement
         stopSp(); plat::audioPause(); g_failed = true;
         g_status = apple ? "Official only: connect Apple Music in Settings"
-                 : g_spFree ? "Spotify Free can't play inside other apps: choose Auto in Settings > Playback"
+                 : g_spFree ? "Spotify Free can't play inside other apps: choose Auto in Settings > Sound"
                  : g_webOk ? "Spotify player not ready yet..." : "Official only: connect the Spotify player in Settings";
         return;
     }
@@ -2280,6 +2295,13 @@ static std::string cut128(std::string s) {  // Discord : 2 à 128 caractères
 
 static std::map<std::string, int> g_lyrOff;  // décalage des paroles par titre (ms), gardé pendant la session
 static void ensureLyrics(const Track& t, bool ai = true);
+static bool syncedLyrics() { return g_has && g_lyrKey == g_cur.uri && g_lyrState == 2 && g_lyrSynced && !g_lyr.empty(); }  // paroles minutées du titre en cours
+static int lyricAt(double lead, double& pos) {  // phrase chantée (-1 avant la première) ; lead : avance en ms
+    auto off = g_lyrOff.find(g_cur.uri);
+    pos = posMs() + (off == g_lyrOff.end() ? 0 : off->second) + lead;
+    return (int)(std::upper_bound(g_lyr.begin(), g_lyr.end(), pos, [](double p, const LyricLine& l) { return p < l.t; }) - g_lyr.begin()) - 1;
+}
+
 // Phrase chantée et la suivante (vides = rien à montrer). Discord accepte 5 changements / 20 s : on en montre deux à la fois,
 // et on change dès qu'elles sont chantées, avec 2 changements d'avance qui se rechargent toutes les 5 s.
 static std::pair<std::string, std::string> discordLines() {
@@ -2289,14 +2311,12 @@ static std::pair<std::string, std::string> discordLines() {
     left = std::min(2., left + (now() - last) / 5); last = now();
     if (key != g_cur.uri) { key = g_cur.uri; first = -1; left -= 1; }  // le changement de titre compte aussi
     ensureLyrics(g_cur, false);
-    if (g_lyrKey != key || g_lyrState != 2 || !g_lyrSynced) return {};
+    if (!syncedLyrics()) return {};
     auto text = [](int i) -> std::string {
         return i >= 0 && i < (int)g_lyr.size() && g_lyr[i].w.find_first_not_of(u8" ♪") != std::string::npos ? g_lyr[i].w : "";
     };
-    auto off = g_lyrOff.find(key);
-    double pos = posMs() + (off == g_lyrOff.end() ? 0 : off->second) + 700;  // un peu en avance : le temps d'arriver chez Discord
-    int cur = -1;
-    while (cur + 1 < (int)g_lyr.size() && g_lyr[cur + 1].t <= pos) cur++;
+    double pos;
+    int cur = lyricAt(700, pos);  // un peu en avance : le temps d'arriver chez Discord
     if (cur > 0 && text(cur).empty() && cur + 1 < (int)g_lyr.size() && g_lyr[cur + 1].t - g_lyr[cur].t < 5000) cur--;  // petite pause : on garde la phrase
     bool seen = cur == first || (cur == first + 1 && !text(first).empty() && !text(cur).empty());
     if (!seen && left >= 1) { first = cur; left -= 1; }
@@ -2726,7 +2746,10 @@ struct TexReady { std::string key, src; std::vector<uint8_t> px; int w = 0, h = 
 static std::deque<TexJob> g_jobs;
 static std::vector<TexReady> g_texReady;  // décodées par les threads, envoyées à la carte graphique par la fenêtre
 static std::condition_variable g_jobCv;
-static std::map<std::string, ImTextureID> g_tex;
+struct Tex { ImTextureID id = 0; double used = 0, retry = 0; size_t bytes = 0; int fails = 0; };  // used : dernière image où elle a été demandée ; retry : heure du prochain essai après un échec
+static std::map<std::string, Tex> g_tex;
+static size_t g_texBytes = 0;  // mémoire graphique prise par les images
+static double g_frameT = 0;    // heure de la dernière image de la fenêtre
 static std::map<std::string, ImVec2> g_texDim;  // taille en pixels de chaque texture chargée
 static std::set<std::string> g_texClear;        // images avec des coins transparents (logo arrondi) : pas d'ombre carrée dessous
 static std::map<std::string, Palette> g_pal;
@@ -2818,12 +2841,13 @@ static void texWorker() {
             std::unique_lock lk(g_mx);
             g_jobCv.wait(lk, [] { return !g_jobs.empty(); });
             j = g_jobs.back(); g_jobs.pop_back();  // le plus récent d'abord = ce qui est à l'écran
+            if (auto it = g_tex.find(j.key); it != g_tex.end() && !it->second.id && g_frameT - it->second.used > 3) { g_tex.erase(it); continue; }  // passée hors de l'écran avant d'être chargée : inutile
         }
         TexReady r{j.key, j.src};
         r.blur = j.blur;
         if (!plat::decodeImage(j.src, j.size, r.px, r.w, r.h)) r.px.clear();
         else if (!j.blur) r.clear = cropClear(r.px, r.w, r.h);
-        else if (j.blur) {
+        else {
             ImVec4 duo[2];
             duoColors(r.px, duo);
             boxBlur(r.px, r.w, r.h, std::max(2, std::max(r.w, r.h) / 14));
@@ -2837,24 +2861,47 @@ static void texWorker() {
 
 static void uploadTextures() {  // g_mx tenu, thread de la fenêtre
     for (auto& r : g_texReady) {
-        if (r.px.empty()) continue;  // échec : reste à 0 (pochette par défaut)
-        g_tex[r.key] = plat::makeTexture(r.px.data(), r.w, r.h);
+        Tex& t = g_tex[r.key];
+        if (r.px.empty()) {  // échec (hors ligne...) : pochette par défaut, nouvel essai dans 30 s, 1 min, 2 min...
+            if (r.src.rfind("http", 0) == 0 && t.fails < 6) t.retry = now() + (30 << t.fails++);
+            continue;
+        }
+        plat::freeTexture(t.id);
+        t.id = plat::makeTexture(r.px.data(), r.w, r.h);
+        g_texBytes += r.px.size() - t.bytes;
+        t.bytes = r.px.size(); t.fails = 0; t.retry = 0;
         g_texDim[r.key] = {(float)r.w, (float)r.h};
         if (r.clear) g_texClear.insert(r.key);
         if (r.blur) g_pal[r.src] = r.pal;
     }
     g_texReady.clear();
+    static double last = 0;  // trop d'images gardées : on libère celles qui ne sont plus à l'écran, la plus ancienne d'abord
+    if (g_texBytes < (96u << 20) || now() - last < 2) return;
+    last = now();
+    std::vector<std::pair<double, std::string>> old;
+    for (auto& [k, t] : g_tex) if (t.id && g_frameT - t.used > 30) old.push_back({t.used, k});
+    std::sort(old.begin(), old.end());
+    for (auto& [u, k] : old) {
+        if (g_texBytes < (64u << 20)) break;
+        Tex& t = g_tex[k];
+        plat::freeTexture(t.id);
+        g_texBytes -= t.bytes;
+        g_texDim.erase(k); g_tex.erase(k);
+    }
 }
 
 static ImTextureID tex(const std::string& src, int size, bool blur = false) {  // g_mx tenu ; 0 tant que pas chargé
     if (src.empty()) return 0;
     std::string key = src + "|" + std::to_string(size) + (blur ? "b" : "");
-    auto it = g_tex.find(key);
-    if (it != g_tex.end()) return it->second;
-    g_tex[key] = 0;
-    g_jobs.push_back({key, src, size, blur});
-    g_jobCv.notify_one();
-    return 0;
+    auto [it, fresh] = g_tex.try_emplace(std::move(key));
+    Tex& t = it->second;
+    t.used = now();
+    if (fresh || (t.retry > 0 && t.used > t.retry)) {
+        t.retry = 0;
+        g_jobs.push_back({it->first, src, size, blur});
+        g_jobCv.notify_one();
+    }
+    return t.id;
 }
 
 // ---------- UI ----------
@@ -3028,6 +3075,7 @@ static void updateAccent() {
     sc[ImGuiCol_TextSelectedBg] = ImVec4{c.x, c.y, c.z, 0.35f};
 }
 
+static double bgTime() { static const double t0 = now(); return now() - t0; }  // horloge des fonds : celle d'ImGui s'arrête quand la fenêtre est cachée, pas le bureau
 struct Particle { float x, y, speed, sway, phase, rot, spin, size; };
 
 static void petal(ImDrawList* dl, ImVec2 c, float s, float rot, float flip, ImU32 col) {
@@ -3157,12 +3205,12 @@ static void drawParticles(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     if (g_set.particles == 6) geassField(dl, a, b);  // puis des plumes rouges (ci-dessous)
     static std::vector<Particle> ps;
     static std::mt19937 rng{7};
-    static double last = ImGui::GetTime();
+    static double last = bgTime();
     auto rnd = [](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
     size_t want = g_set.particles >= 6 ? (g_mini ? 6 : 16) : g_mini ? 12 : 34;
     while (ps.size() < want) ps.push_back({rnd(0, 1), rnd(-0.1f, 1), rnd(0.035f, 0.08f), rnd(0.01f, 0.05f), rnd(0, 6.28f), rnd(0, 6.28f), rnd(-1.4f, 1.4f), rnd(5, 9.5f)});
     ps.resize(want);
-    double t = ImGui::GetTime();
+    double t = bgTime();
     float dt = (float)std::min(0.1, t - last), W = b.x - a.x, H = b.y - a.y;
     last = t;
     for (auto& p : ps) {
@@ -3263,14 +3311,17 @@ static void hexagon(ImDrawList* dl, ImVec2 c, float r, ImU32 fill, ImU32 line, f
     dl->AddPolyline(pts, 6, line, ImDrawFlags_Closed, th);
 }
 
-static void evaWallpaper(ImDrawList* dl, ImVec2 a, ImVec2 b) {  // l'image recadrée pour remplir la fenêtre (comme un fond d'écran)
-    std::string img = evaWall();
-    ImTextureID tx = img.empty() ? 0 : tex(img, 1920);
-    if (!tx) { dl->AddRectFilledMultiColor(a, b, col(0.12f, 0.04f, 0.18f), col(0.08f, 0.02f, 0.12f), col(0.02f, 0.01f, 0.03f), col(0.04f, 0.02f, 0.06f)); return; }
-    ImVec2 d = g_texDim[img + "|1920"], uv0{0, 0}, uv1{1, 1};
-    float k = d.x > 0 && d.y > 0 ? ((b.x - a.x) / (b.y - a.y)) / (d.x / d.y) : 1;  // > 1 : fenêtre plus large que l'image
+static bool fillImage(ImDrawList* dl, ImVec2 a, ImVec2 b, const std::string& src, int px, bool blur = false, ImU32 tc = IM_COL32_WHITE) {  // image recadrée pour remplir (comme un fond d'écran) ; false : pas encore chargée
+    ImTextureID tx = tex(src, px, blur);
+    if (!tx) return false;
+    ImVec2 d = g_texDim[src + "|" + std::to_string(px) + (blur ? "b" : "")], uv0{0, 0}, uv1{1, 1};
+    float k = d.x > 0 && d.y > 0 ? ((b.x - a.x) / (b.y - a.y)) / (d.x / d.y) : 1;  // > 1 : zone plus large que l'image
     if (k > 1) { uv0.y = (1 - 1 / k) / 2; uv1.y = 1 - uv0.y; } else { uv0.x = (1 - k) / 2; uv1.x = 1 - uv0.x; }
-    dl->AddImage(tx, a, b, uv0, uv1);
+    dl->AddImage(tx, a, b, uv0, uv1, tc);
+    return true;
+}
+static void evaWallpaper(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    if (!fillImage(dl, a, b, evaWall(), g_set.deskBg ? 2560 : 1920)) dl->AddRectFilledMultiColor(a, b, col(0.12f, 0.04f, 0.18f), col(0.08f, 0.02f, 0.12f), col(0.02f, 0.01f, 0.03f), col(0.04f, 0.02f, 0.06f));
 }
 
 // Champ AT : toutes les 5 s, une onde d'hexagones orange part d'un point de la fenêtre et s'éteint en s'élargissant.
@@ -3278,7 +3329,7 @@ static void atField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     if (!g_set.animations) return;
     g_animBg = true;
     const float P = 5;
-    float T = (float)ImGui::GetTime(), t = fmodf(T, P) / P, W = b.x - a.x, H = b.y - a.y;
+    float T = (float)bgTime(), t = fmodf(T, P) / P, W = b.x - a.x, H = b.y - a.y;
     std::mt19937 rng{(unsigned)(T / P)};  // même point de départ pendant toute l'onde
     std::uniform_real_distribution<float> u(0.15f, 0.85f);
     ImVec2 o{a.x + u(rng) * W, a.y + u(rng) * H * 0.7f};
@@ -3351,7 +3402,7 @@ static void geassField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     if (!g_set.animations) return;
     g_animBg = true;
     const float P = 6;
-    float T = (float)ImGui::GetTime(), k = fmodf(T, P) / P, W = b.x - a.x, H = b.y - a.y;
+    float T = (float)bgTime(), k = fmodf(T, P) / P, W = b.x - a.x, H = b.y - a.y;
     std::mt19937 rng{(unsigned)(T / P) + 99};  // même endroit pendant tout le cycle
     std::uniform_real_distribution<float> u(0.2f, 0.8f);
     ImVec2 o{a.x + u(rng) * W, a.y + u(rng) * H * 0.75f};
@@ -3439,11 +3490,13 @@ static void getsugaField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     if (!g_set.animations) return;
     g_animBg = true;
     struct Ember { ImVec2 p, v; float l; bool big, hot; };
-    static std::vector<Ember> embers;
+    static std::vector<Ember> embers2[2];  // fenêtre, bureau : pas la même taille
     static std::mt19937 rng{11};
-    static double last = ImGui::GetTime();
+    static double last2[2] = {bgTime(), bgTime()};
+    auto& embers = embers2[g_onDesk];
+    double& last = last2[g_onDesk];
     auto rf = [](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
-    double T = ImGui::GetTime();
+    double T = bgTime();
     float dt = (float)std::min(0.05, T - last);
     last = T;
     const float P = 6;
@@ -3552,7 +3605,9 @@ static void jigokuchoField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
     struct Dust { ImVec2 p, v; float l; bool g; };
     static std::mt19937 rng{23};
     auto rf = [](float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); };
-    static std::vector<Bf> bfs = [&] {
+    static std::vector<Bf> bfs2[2];  // fenêtre, bureau : pas la même taille
+    auto& bfs = bfs2[g_onDesk];
+    if (bfs.empty()) bfs = [&] {
         std::vector<Bf> v;
         for (int i = 0; i < 8; i++) {
             float z = i < 2 ? .8f + .2f * i : .1f + .5f * fmodf(i * .37f, 1.f);
@@ -3561,9 +3616,11 @@ static void jigokuchoField(ImDrawList* dl, ImVec2 a, ImVec2 b) {
         std::sort(v.begin(), v.end(), [](const Bf& p, const Bf& q) { return p.z < q.z; });  // loin d'abord
         return v;
     }();
-    static std::vector<Dust> dust;
-    static double last = ImGui::GetTime();
-    double T = ImGui::GetTime();
+    static std::vector<Dust> dust2[2];
+    static double last2[2] = {bgTime(), bgTime()};
+    auto& dust = dust2[g_onDesk];
+    double& last = last2[g_onDesk];
+    double T = bgTime();
     float dt = (float)std::min(0.05, T - last), t = (float)fmod(T, 3600.0);
     last = T;
     float w = b.x - a.x, h = b.y - a.y, k = std::clamp(h / 420.f, .7f * S, 1.6f * S);
@@ -3598,14 +3655,25 @@ static float hash2(int x, int y) {
     h = (h ^ (h >> 13)) * 1274126177u;
     return (float)((h ^ (h >> 16)) & 0xffffff) / 16777215.f;
 }
-static float vnoise(float x, float y) {  // bruit de valeur lissé
-    int xi = (int)floorf(x), yi = (int)floorf(y);
-    float fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
-    float a = hash2(xi, yi), b = hash2(xi + 1, yi), c = hash2(xi, yi + 1), d = hash2(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+static float fbm(float x, float y) {  // bruit de valeur lissé, 3 octaves ; les 4 coins sont gardés tant qu'on reste dans la même maille (cases voisines)
+    static struct { int xi, yi; float a, b, c, d; bool ok; } last[3];
+    auto noise = [](int o, float x, float y) {
+        int xi = (int)x, yi = (int)y;
+        if (x < xi) xi--;
+        if (y < yi) yi--;
+        auto& n = last[o];
+        if (!n.ok || xi != n.xi || yi != n.yi) n = {xi, yi, hash2(xi, yi), hash2(xi + 1, yi), hash2(xi, yi + 1), hash2(xi + 1, yi + 1), true};
+        float fx = x - xi, fy = y - yi, u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+        return n.a + (n.b - n.a) * u + (n.c - n.a) * v + (n.a - n.b - n.c + n.d) * u * v;
+    };
+    return noise(0, x, y) * 0.55f + noise(1, x * 2.1f, y * 2.1f) * 0.3f + noise(2, x * 4.3f, y * 4.3f) * 0.15f;
 }
-static float fbm(float x, float y) { return vnoise(x, y) * 0.55f + vnoise(x * 2.1f, y * 2.1f) * 0.3f + vnoise(x * 4.3f, y * 4.3f) * 0.15f; }
-static ImVec4 hsv(float h, float s, float v) { ImVec4 c{0, 0, 0, 1}; ImGui::ColorConvertHSVtoRGB(fmodf(h + 10, 1), s, v, c.x, c.y, c.z); return c; }
+static ImVec4 hsv(float h, float s, float v) {  // comme ColorConvertHSVtoRGB, sans fmodf ni appel : une fois par caractère
+    h += 10; h = (h - (int)h) * 6;
+    int i = (int)h;
+    float f = h - i, p = v * (1 - s), q = v * (1 - s * f), t = v * (1 - s * (1 - f));
+    switch (i) { case 0: return {v, t, p, 1}; case 1: return {q, v, p, 1}; case 2: return {p, v, t, 1}; case 3: return {p, q, v, 1}; case 4: return {t, p, v, 1}; default: return {v, p, q, 1}; }
+}
 // Visualiseur : des formes qui dansent sur le son du PC (Windows) ; sinon un mouvement doux. kind : 0 cercles, 1 ondes, 2 particules
 static void vizBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
     static float spec[16];
@@ -3672,7 +3740,7 @@ static void vizBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind) {
         dl->AddCircleFilled(c, R * (0.05f + 0.1f * bass), C(0, 1, 0.5f), 48);
     }
 }
-static bool g_artMid = false;  // sur le bureau : Saturne et la lune au milieu (un peu à droite dans la fenêtre)
+static const std::vector<ImVec4>* g_artScreens = nullptr;  // bureau : parties à dessiner (écrans visibles) ; ailleurs, rien n'est calculé
 static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px);
 static void artBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int bg, float px) {  // fond 10 à 30 : ASCII ; 40 à 42 : visualiseur
     if (bg >= 40) vizBg(dl, a, b, bg - 40); else asciiBg(dl, a, b, bg - 10, px);
@@ -3728,31 +3796,71 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     if (album) dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(scale(duo[0], 0.07f)), ImGui::GetColorU32(scale(duo[1], 0.07f)), ImGui::GetColorU32(scale(duo[0], 0.04f)), ImGui::GetColorU32(scale(duo[1], 0.04f)));
     else dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(hsv(h0, sa, 0.08f)), ImGui::GetColorU32(hsv(h0, sa, 0.06f)),
                                 ImGui::GetColorU32(hsv(h0, sa, 0.03f)), ImGui::GetColorU32(hsv(h0, sa, 0.04f)));
+    // caractères lus une fois dans la police, puis écrits directement dans la liste de dessin (AddText par case : 3 à 5 fois plus lent)
+    struct Gl { float x0, y0, x1, y1, u0, v0, u1, v1; bool on; };
+    static Gl gl[188];  // ASCII, puis 56 katakana (128) et 4 blocs (184)
+    ImFontBaked* fb = f->GetFontBaked(sz);
+    auto cpOf = [](int i) { return (ImWchar)(i < 128 ? i : i < 184 ? 0xFF66 + i - 128 : i < 187 ? 0x2591 + i - 184 : 0x2588); };
+    auto used = [&](int i) { return i < 128 ? i > 32 && i < 127 : i < 184 ? g_set.asciiChars == 1 || kind == 10 : g_set.asciiChars == 3; };
+    for (int i = 0; i < 188; i++) if (used(i)) fb->FindGlyph(cpOf(i));  // d'abord tout charger : la texture de la police peut changer
+    for (int i = 0; i < 188; i++) if (used(i)) {
+        const ImFontGlyph* g = fb->FindGlyph(cpOf(i));
+        float k = sz / fb->Size;
+        gl[i] = {g->X0 * k, g->Y0 * k, g->X1 * k, g->Y1 * k, g->U0, g->V0, g->U1, g->V1, (bool)g->Visible};
+    }
+    int room = 0;  // place réservée d'avance dans la liste (rendue à la fin)
+    const float sAlpha = ImGui::GetStyle().Alpha;
+    const ImVec2 cl0 = dl->GetClipRectMin(), cl1 = dl->GetClipRectMax();
+    auto quad = [&](int x, int y, const Gl& g, const ImVec4& c) {
+        auto u8c = [](float v) { return (ImU32)(int)((v < 0 ? 0 : v > 1 ? 1 : v) * 255.f + 0.5f); };
+        ImU32 k = u8c(c.x) << IM_COL32_R_SHIFT | u8c(c.y) << IM_COL32_G_SHIFT | u8c(c.z) << IM_COL32_B_SHIFT | u8c(c.w * sAlpha) << IM_COL32_A_SHIFT;
+        if (!g.on || !(k & IM_COL32_A_MASK)) return;
+        float X = (float)(int)(a.x + x * cw), Y = (float)(int)(a.y + y * chh);
+        if (X + g.x1 < cl0.x || X + g.x0 > cl1.x || Y + g.y1 < cl0.y || Y + g.y0 > cl1.y) return;  // hors de la zone visible
+        if (!room) { dl->PrimReserve(6 * 1024, 4 * 1024); room = 1024; }
+        room--;
+        dl->PrimRectUV({X + g.x0, Y + g.y0}, {X + g.x1, Y + g.y1}, {g.u0, g.v0}, {g.u1, g.v1}, k);
+    };
+    struct Run { int y, x0, x1; };
+    static std::vector<Run> runs;  // cases à dessiner, ligne par ligne : tout le fond, ou (bureau) seulement ce qui tombe sur un écran visible
+    runs.clear();
+    for (int y = 0; y < rows; y++) {
+        if (!g_artScreens) { runs.push_back({y, 0, cols}); continue; }
+        size_t first = runs.size();
+        for (auto& m : *g_artScreens) {  // une case de marge : certaines lettres débordent de la leur
+            if (y < (int)((m.y - a.y) / chh) - 1 || y > (int)((m.y + m.w - a.y) / chh)) continue;
+            int x0 = std::max((int)((m.x - a.x) / cw) - 2, 0), x1 = std::min((int)((m.x + m.z - a.x) / cw) + 1, cols);
+            for (size_t i = first; i < runs.size();)  // écrans qui se touchent : un seul morceau, sinon la case commune serait dessinée deux fois
+                if (x0 <= runs[i].x1 && x1 >= runs[i].x0) { x0 = std::min(x0, runs[i].x0); x1 = std::max(x1, runs[i].x1); runs[i] = runs.back(); runs.pop_back(); }
+                else i++;
+            if (x1 > x0) runs.push_back({y, x0, x1});
+        }
+    }
+    static std::vector<float> rowS, colA, colB;  // sinus qui ne dépendent que de la ligne ou de la colonne
+    if (album) { rowS.resize(rows); for (int y = 0; y < rows; y++) rowS[y] = sinf((float)y / rows * 4 + t * 0.2f); }
     float part = -1;  // couleurs de l'album : 0 la première, 1 la seconde, -1 de grandes nappes qui passent de l'une à l'autre
     auto tint2 = [&](int x, int y, ImVec4 c) {
         if (!album || kind == 20) return c;  // pochette : elle a déjà ses vraies couleurs
         float mx = std::max({c.x, c.y, c.z}), mn = std::min({c.x, c.y, c.z}), sat = mx > 0 ? std::min(1.f, (mx - mn) / mx * 1.4f) : 0, m = part;
-        if (m < 0) m = std::clamp(0.5f + 1.3f * sinf((float)x / cols * 5 + 1.2f * sinf((float)y / rows * 4 + t * 0.2f) + t * 0.12f), 0.f, 1.f);
+        if (m < 0) m = std::clamp(0.5f + 1.3f * sinf((float)x / cols * 5 + 1.2f * rowS[y] + t * 0.12f), 0.f, 1.f);
         auto ch = [&](float p, float q) { return mx * (1 - sat + sat * (p + (q - p) * m)); };  // garde la lumière du dessin, change la teinte
         return ImVec4{ch(duo[0].x, duo[1].x), ch(duo[0].y, duo[1].y), ch(duo[0].z, duo[1].z), c.w};
     };
     auto put = [&](int x, int y, char c, ImVec4 col) {
-        if (c == ' ' || col.w <= 0.02f) return;
+        if (c == ' ' || col.w <= 0.02f || y < 0 || y >= rows) return;
         col = tint2(x, y, col);
         col.w = std::min(1.f, col.w * g_set.asciiAlpha * (0.85f + 0.4f * bass));
-        char s2[4] = {c, 0, 0, 0};
-        int n = 1;
-        auto utf8 = [&](unsigned cp) { s2[0] = (char)(0xE0 | (cp >> 12)); s2[1] = (char)(0x80 | ((cp >> 6) & 63)); s2[2] = (char)(0x80 | (cp & 63)); n = 3; };
-        if (g_set.asciiChars == 1) utf8(0xFF66 + (unsigned)(hash2(x * 3 + c, y * 7 + (int)(t * 1.5f)) * 56) % 56);  // katakana demi-largeur (façon Matrix)
-        else if (g_set.asciiChars == 2) s2[0] = hash2(x + c, y + (int)(t * 2)) > 0.5f ? '1' : '0';
-        else if (g_set.asciiChars == 3) utf8(col.w < 0.3f ? 0x2591 : col.w < 0.55f ? 0x2592 : col.w < 0.8f ? 0x2593 : 0x2588);  // ░ ▒ ▓ █
-        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), s2, s2 + n);
+        int g = (unsigned char)c;
+        if (g_set.asciiChars == 1) g = 128 + (int)((unsigned)(hash2(x * 3 + c, y * 7 + (int)(t * 1.5f)) * 56) % 56);  // katakana demi-largeur (façon Matrix)
+        else if (g_set.asciiChars == 2) g = hash2(x + c, y + (int)(t * 2)) > 0.5f ? '1' : '0';
+        else if (g_set.asciiChars == 3) g = col.w < 0.3f ? 184 : col.w < 0.55f ? 185 : col.w < 0.8f ? 186 : 187;  // ░ ▒ ▓ █
+        quad(x, y, gl[g], col);
     };
-    auto putU = [&](int x, int y, unsigned cp, ImVec4 col) {  // caractère Unicode sur 3 octets (katakana)
+    auto putU = [&](int x, int y, unsigned cp, ImVec4 col) {  // katakana (0xFF66 et suivants)
+        if (y < 0 || y >= rows) return;
         col = tint2(x, y, col);
         col.w *= g_set.asciiAlpha;
-        char u[3] = {(char)(0xE0 | (cp >> 12)), (char)(0x80 | ((cp >> 6) & 63)), (char)(0x80 | (cp & 63))};
-        dl->AddText(f, sz, {a.x + x * cw, a.y + y * chh}, ImGui::GetColorU32(col), u, u + 3);
+        quad(x, y, gl[128 + std::min(cp - 0xFF66, 55u)], col);
     };
     auto meteors = [&](int n) {  // étoiles filantes : une traînée qui traverse le ciel de temps en temps
         for (int k = 0; k < n; k++) {
@@ -3778,20 +3886,20 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     };
     if (kind == 0) {  // Saturne : planète éclairée de côté, anneaux inclinés (derrière / devant), petite galaxie spirale au loin, étoiles
         float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.2f;
-        ImVec2 pc{W * ((g_artMid ? 0.5f : 0.6f) + 0.015f * sinf(t * 0.21f)), H * (0.5f + 0.025f * sinf(t * 0.33f))}, gc{W * 0.18f, H * 0.24f};
+        ImVec2 pc{W * ((g_onDesk ? 0.5f : 0.6f) + 0.015f * sinf(t * 0.21f)), H * (0.5f + 0.025f * sinf(t * 0.33f))}, gc{W * 0.18f, H * 0.24f};
         float tilt = -0.38f + 0.05f * sinf(t * 0.17f), ct = cosf(tilt), st = sinf(tilt), flat = 0.26f, G = std::min(W, H) * 0.17f;
         const float lx = -0.56f, ly = -0.46f, lz = 0.69f;  // lumière : en haut à gauche, devant
         auto ringAt = [&](float rr, float ang) {  // densité des anneaux (C pâle, B brillant, division de Cassini, A, bord)
             float v = rr < 1.28f ? 0 : rr < 1.5f ? 0.35f : rr < 1.74f ? 1.f : rr < 1.82f ? 0.05f : rr < 2.14f ? 0.7f : rr < 2.24f ? 0.25f : 0;
             return v * (0.75f + 0.25f * hash2((int)(rr * 70), 3)) * (0.85f + 0.15f * sinf(ang * 9 + t * 1.6f + rr * 20));  // grain qui tourne
         };
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             part = -1;
             float dx = (x + 0.5f) * cw - pc.x, dy = (y + 0.5f) * chh - pc.y;
             float rx = dx * ct + dy * st, ry = -dx * st + dy * ct;  // repère des anneaux
             float rr = sqrtf(rx * rx + (ry / flat) * (ry / flat)) / R, d2 = (dx * dx + dy * dy) / (R * R);
             bool inPlanet = d2 < 1;
-            float ring = ringAt(rr, atan2f(ry / flat, rx));
+            float ring = rr < 1.28f || rr >= 2.24f ? 0 : ringAt(rr, atan2f(ry / flat, rx));
             if (ring > 0.02f && (ry > 0 || !inPlanet)) {  // anneau : la moitié du fond passe derrière la planète
                 bool shade = ry < 0 && dx * lx + dy * ly < 0 && fabsf(dx * ly - dy * lx) / 0.725f < R;  // ombre de la planète, du côté opposé à la lumière
                 float v = ring * (shade ? 0.3f : 1);
@@ -3889,9 +3997,12 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             }
         }
     } else if (kind == 3) {  // plasma : vagues de sinus
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        colA.resize(cols); colB.resize(rows);
+        for (int x = 0; x < cols; x++) colA[x] = sinf(x * 0.6f * 0.12f + t * 0.7f);
+        for (int y = 0; y < rows; y++) colB[y] = sinf(y * 0.16f - t * 0.9f);
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float fx = x * 0.6f, fy = y;
-            float v = sinf(fx * 0.12f + t * 0.7f) + sinf(fy * 0.16f - t * 0.9f) + sinf((fx + fy) * 0.07f + t * 0.5f)
+            float v = colA[x] + colB[y] + sinf((fx + fy) * 0.07f + t * 0.5f)
                     + sinf(sqrtf((fx - cols * 0.3f) * (fx - cols * 0.3f) + (fy - rows * 0.5f) * (fy - rows * 0.5f)) * 0.14f - t * 0.8f);
             float d = (v + 4) / 8;  // 0..1
             float e = std::clamp((d - 0.3f) * 1.6f, 0.f, 1.f);
@@ -3901,8 +4012,9 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             put(x, y, ramp[1 + (int)(e * (nr - 1))], c);
         }
     } else if (kind == 4) {  // feu : flammes de bruit qui montent, cœur plus clair en bas
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float yy = (float)y / rows;
+            if (yy < 0.32f) continue;  // trop haut : aucune flamme possible
             float f = std::clamp(fbm(x * 0.09f, y * 0.11f + t * 1.8f) * 1.35f * yy * yy * 1.7f - 0.22f, 0.f, 1.f);
             if (f <= 0.02f) continue;
             ImVec4 c = hsv(h0, sa * (1 - 0.65f * f), 0.35f + 0.65f * f); c.w = 0.25f + 0.7f * f;
@@ -3910,8 +4022,8 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         }
     } else if (kind == 5) {  // océan de nuit : lune, étoiles, vagues en perspective, reflet de la lune
         float W = b.x - a.x, H = b.y - a.y, hz = rows * 0.42f, mr = std::min(W, H) * 0.09f;
-        ImVec2 mc{W * (g_artMid ? 0.5f : 0.72f), H * (g_artMid ? 0.27f : 0.2f)};
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        ImVec2 mc{W * (g_onDesk ? 0.5f : 0.72f), H * (g_onDesk ? 0.27f : 0.2f)};
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
             if (y < hz) {
                 float dx = px - mc.x, dy = py - mc.y, d = sqrtf(dx * dx + dy * dy) / mr;
@@ -3933,7 +4045,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         meteors(2);
     } else if (kind == 6) {  // tunnel sans fin : damier qui file vers toi
         float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H);
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float dx = (x + 0.5f) * cw - W * (0.5f + 0.05f * sinf(t * 0.5f)), dy = (y + 0.5f) * chh - H * (0.5f + 0.05f * cosf(t * 0.4f));
             float r = sqrtf(dx * dx + dy * dy) / M + 0.001f;
             float u = 0.35f / r + t * 0.9f, v = atan2f(dy, dx) / 3.14159f * 6 + t * 0.15f;
@@ -3944,10 +4056,15 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             put(x, y, chk ? (f > 0.6f ? '#' : '+') : (f > 0.6f ? ':' : '.'), c);
         }
     } else if (kind == 7) {  // aurore boréale : rideaux de lumière qui ondulent, rayons verticaux, étoiles
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
-            float top = rows * (0.22f + 0.1f * sinf(x * 0.06f + t * 0.4f) + 0.05f * sinf(x * 0.17f - t * 0.7f));
+        colA.resize(cols); colB.resize(cols);
+        for (int x = 0; x < cols; x++) {
+            colA[x] = rows * (0.22f + 0.1f * sinf(x * 0.06f + t * 0.4f) + 0.05f * sinf(x * 0.17f - t * 0.7f));
+            colB[x] = 0.55f + 0.45f * sinf(x * 0.35f + t * 1.5f + sinf(x * 0.05f) * 3);
+        }
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
+            float top = colA[x];
             float L = rows * 0.35f, f = 0;
-            if (y >= top) f = expf(-(y - top) / L * 3) * (0.55f + 0.45f * sinf(x * 0.35f + t * 1.5f + sinf(x * 0.05f) * 3));
+            if (y >= top) f = y - top > L ? 0 : expf(-(y - top) / L * 3) * colB[x];  // plus bas : e^-3 < 0,08, invisible
             else f = std::max(0.f, 1 - (top - y) / 2.f) * 0.6f;
             if (f < 0.08f) {
                 if (hash2(x * 3 + 7, y * 17) > 0.993f) { float tw = 0.5f + 0.5f * sinf(t * 2.2f + hash2(x, y) * 30); ImVec4 c = hsv(h0, sa * 0.25f, 1); c.w = 0.25f + 0.5f * tw; put(x, y, tw > 0.7f ? '*' : '.', c); }
@@ -3980,7 +4097,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
                 if (ooz > zb[k]) { zb[k] = ooz; cb[k] = (char)(1 + std::clamp((int)(std::max(Lm, 0.f) * 8), 0, 11)); }
             }
         }
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             int l = cb[(size_t)y * cols + x];
             if (!l) continue;
             float v = (l - 1) / 11.f;
@@ -3991,7 +4108,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         float W = b.x - a.x, H = b.y - a.y, hor = H * 0.72f, peak = H * 0.36f, sr = std::min(W, H) * 0.2f;
         ImVec2 sc{W * 0.5f, H * 0.36f};
         auto mtop = [&](float px) { float u = std::min(1.f, fabsf(px - W * 0.5f) / (W * 0.42f)); return u < 0.04f ? peak : peak + powf((u - 0.04f) / 0.96f, 0.75f) * (hor - peak); };
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
             if (py > hor) {  // lac : vagues, reflet du soleil et de la montagne
                 float z = (py - hor) / (H - hor), ry = hor - (py - hor);  // point reflété
@@ -4063,7 +4180,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     } else if (kind == 11) {  // synthwave : soleil rayé qui se couche, grille en perspective qui défile
         float W = b.x - a.x, H = b.y - a.y, hor = H * 0.58f, sr = std::min(W, H) * 0.24f;
         ImVec2 sc{W * 0.5f, hor - sr * 0.35f};
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float px = (x + 0.5f) * cw, py = (y + 0.5f) * chh;
             if (py < hor) {
                 float dx = px - sc.x, dy = py - sc.y;
@@ -4088,22 +4205,22 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         }
     } else if (kind == 12) {  // trou noir : disque d'accrétion qui tourbillonne, anneau de photons, disque arrière courbé par-dessus
         float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H);
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        const float pulse = 0.75f + 0.35f * sinf(t * 2.2f);
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float dx = ((x + 0.5f) * cw - W * 0.5f) / M, dy = ((y + 0.5f) * chh - H * 0.5f) / M;
             float r = sqrtf(dx * dx + dy * dy);
             if (r < 0.11f) continue;  // l'horizon : noir
             float tilt = 0.18f, rx = dx * 0.98f + dy * 0.2f, ry = -dx * 0.2f + dy * 0.98f;
             float rr = sqrtf(rx * rx + (ry / tilt) * (ry / tilt));
-            float an = atan2f(ry / tilt, rx);
             auto disk = [&](float q, float ang) {
                 if (q < 0.15f || q > 0.55f) return 0.f;
                 float sw = fbm(q * 9 - t * 0.5f, ang * 2.5f + t * 3.f / (q + 0.1f));
                 return std::clamp((sw - 0.25f) * 2.2f, 0.f, 1.f) * (1 - (q - 0.15f) / 0.4f) * (1.f - 0.45f * cosf(ang));  // côté qui vient vers nous plus clair
             };
             float v = 0;
-            if (ry > 0 || r > 0.2f) v = disk(rr, an);  // disque (devant, et derrière hors de l'ombre)
+            if (ry > 0 || r > 0.2f) if (rr >= 0.15f && rr <= 0.55f) v = disk(rr, atan2f(ry / tilt, rx));  // disque (devant, et derrière hors de l'ombre)
             if (ry < 0 && r < 0.3f) v = std::max(v, disk(0.15f + (r - 0.11f) * 2, atan2f(dy, dx)) * 0.9f);  // l'arrière du disque, courbé au-dessus
-            float ring = expf(-powf((r - 0.125f) / 0.008f, 2)) * (0.75f + 0.35f * sinf(t * 2.2f));  // anneau de photons, qui pulse
+            float rk = (r - 0.125f) / 0.008f, ring = rk > 9 ? 0 : expf(-rk * rk) * pulse;  // anneau de photons, qui pulse
             v = std::min(1.f, v + ring);
             if (v < 0.06f) { star(x, y, 0.993f); continue; }
             ImVec4 c = hsv(h0, sa * (1 - 0.6f * v), 0.35f + 0.65f * v); c.w = 0.25f + 0.75f * v;
@@ -4138,12 +4255,14 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         }
     } else if (kind == 14) {  // galaxie : grande spirale inclinée qui tourne, bulbe brillant, poussière
         float W = b.x - a.x, H = b.y - a.y, M = std::min(W, H) * 0.48f;
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float gx = ((x + 0.5f) * cw - W * 0.5f) / M, gy = ((y + 0.5f) * chh - H * 0.5f) / (M * 0.62f);
-            float r = sqrtf(gx * gx + gy * gy), an = atan2f(gy, gx) + t * 0.12f;
+            float r = sqrtf(gx * gx + gy * gy);
+            if (r > 2) { star(x, y, 0.993f); continue; }  // trop loin du centre : les bras y sont invisibles (< 0,08)
+            float an = atan2f(gy, gx) + t * 0.12f;
             float arm = powf(0.5f + 0.5f * cosf(2 * (an - logf(r + 0.03f) * 2.6f)), 2.5f) * expf(-r * 1.7f) * 1.9f;
             float v = std::min(1.f, arm * (0.7f + 0.5f * fbm(gx * 4 + t * 0.05f, gy * 4)) + expf(-r * r * 35) * 1.3f);
-            if (v < 0.08f) { if (!star(x, y, 0.993f)) {} continue; }
+            if (v < 0.08f) { star(x, y, 0.993f); continue; }
             ImVec4 c = hsv(h0 + (r - 0.5f) * 0.05f, sa * (1.1f - 0.7f * v), 0.35f + 0.65f * v); c.w = 0.2f + 0.75f * v;
             put(x, y, ramp[1 + (int)(v * (nr - 1))], c);
         }
@@ -4151,7 +4270,7 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
     } else if (kind == 15) {  // lanternes : lanternes en papier qui montent dans la nuit, au-dessus d'un lac et de collines
         float W = b.x - a.x, H = b.y - a.y;
         int hill = (int)(rows * 0.8f);
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float hy = rows * (0.74f + 0.06f * sinf(x * 0.05f) + 0.03f * sinf(x * 0.13f + 1));
             if (y >= hy && y < hill + 2) { ImVec4 c = hsv(h0, sa * 0.5f, 0.15f); put(x, y, '^', c); continue; }
             if (y >= hill + 2) { if (sinf(x * 0.4f + t * 1.5f + y) > 0.6f) { ImVec4 c = hsv(h0, sa * 0.6f, 0.4f); c.w = 0.4f; put(x, y, '~', c); } continue; }
@@ -4181,15 +4300,17 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
                 put((int)((W * 0.5f + cosf(an) * r) / cw), (int)((H * 0.5f + sinf(an) * r) / chh), ch, c);
             }
         }
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {  // lueur au centre
-            float dx = ((x + 0.5f) * cw - W * 0.5f) / (M * 0.12f), dy = ((y + 0.5f) * chh - H * 0.5f) / (M * 0.12f), v = expf(-(dx * dx + dy * dy)) * (0.8f + 0.2f * sinf(t * 4));
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {  // lueur au centre
+            float dx = ((x + 0.5f) * cw - W * 0.5f) / (M * 0.12f), dy = ((y + 0.5f) * chh - H * 0.5f) / (M * 0.12f);
+            if (dx * dx + dy * dy > 2.31f) continue;  // e^-2,31 < 0,1 : invisible
+            float v = expf(-(dx * dx + dy * dy)) * (0.8f + 0.2f * sinf(t * 4));
             if (v > 0.1f) { ImVec4 c = hsv(h0, sa * 0.3f, 1); c.w = v; put(x, y, v > 0.6f ? '@' : v > 0.3f ? '*' : '.', c); }
         }
     } else if (kind == 17) {  // globe : planète en fil de fer qui tourne, continents, satellite en orbite
         float W = b.x - a.x, H = b.y - a.y, R = std::min(W, H) * 0.32f;
         ImVec2 gc{W * 0.5f, H * 0.5f};
         float rot = t * 0.4f, tl = 0.35f;
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
             float nx = ((x + 0.5f) * cw - gc.x) / R, ny = ((y + 0.5f) * chh - gc.y) / R, d2 = nx * nx + ny * ny;
             if (d2 > 1) {
                 if (d2 < 1.12f) { ImVec4 c = hsv(h0, sa, 0.9f); c.w = 0.4f * (1.12f - d2) / 0.12f; put(x, y, '.', c); continue; }  // atmosphère
@@ -4219,8 +4340,8 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
         int seed = (int)floorf(cyc);
         bool bolt = hash2(seed, 5) > 0.3f && ph < 0.12f;
         float flash = bolt ? (ph < 0.04f || (ph > 0.07f && ph < 0.1f) ? 1.f : 0.4f) : 0;
-        for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
-            float yy = (float)y / rows, n = fbm(x * 0.05f + t * 0.15f, y * 0.12f + t * 0.05f);
+        for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
+            float yy = (float)y / rows, n = yy < 0.42f ? fbm(x * 0.05f + t * 0.15f, y * 0.12f + t * 0.05f) : 0;  // nuages : en haut seulement
             float cl = std::clamp((n - 0.3f) * 2.5f, 0.f, 1.f) * std::clamp((0.42f - yy) * 4, 0.f, 1.f);
             if (cl > 0.05f) { ImVec4 c = hsv(h0, sa * 0.4f, 0.2f + 0.3f * cl + 0.5f * flash); c.w = 0.4f + 0.5f * cl; put(x, y, ramp[1 + (int)(cl * (nr - 1))], c); continue; }
             if (y >= rows - 1) { ImVec4 c = hsv(h0, sa * 0.5f, 0.3f + 0.6f * flash); put(x, y, '_', c); }
@@ -4281,14 +4402,14 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
                 wake();
             }).detach();
         if (it == cache.end() || it->second.px.empty()) {  // pas encore là : quelques étoiles
-            for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) star(x, y, 0.99f);
+            for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) star(x, y, 0.99f);
         } else {
             const Img& im = it->second;
             float W = b.x - a.x, H = b.y - a.y, M = std::max(W, H);
             float z = 1.06f + 0.05f * sinf(t * 0.13f) + 0.04f * bass;  // zoom lent + pulse sur les basses
             float pu = 0.03f * sinf(t * 0.09f), pv = 0.03f * cosf(t * 0.07f);
             bool real = g_set.asciiColor <= 1 || album;  // accent, album ou « couleurs de l'effet » : les vraies couleurs de la pochette
-            for (int y = 0; y < rows; y++) for (int x = 0; x < cols; x++) {
+            for (const Run& ln : runs) for (int y = ln.y, x = ln.x0; x < ln.x1; x++) {
                 float u = 0.5f + pu + ((x + 0.5f) * cw - W * 0.5f) / (M * z), v = 0.5f + pv + ((y + 0.5f) * chh - H * 0.5f) / (M * z);
                 if (u < 0 || v < 0 || u >= 1 || v >= 1) continue;
                 const uint8_t* q = &im.px[((size_t)(v * im.h) * im.w + (size_t)(u * im.w)) * 4];
@@ -4301,45 +4422,89 @@ static void asciiBg(ImDrawList* dl, ImVec2 a, ImVec2 b, int kind, float px) {  /
             }
         }
     }
+    if (room) dl->PrimUnreserve(6 * room, 4 * room);
     dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.15f), col(0, 0, 0, 0.15f), col(0, 0, 0, 0.35f), col(0, 0, 0, 0.35f));  // texte de l'interface lisible
 }
 
-static void drawBackground(ImGuiViewport* vp) {
-    ImDrawList* dl = ImGui::GetBackgroundDrawList();
-    ImVec2 a = vp->Pos, b = vp->Pos + vp->Size;
-    ImVec4 tint{g_set.tint[0], g_set.tint[1], g_set.tint[2], 1};
-    int bg = g_set.bg;
-    g_animBg = false;
-    if (g_full && bg >= 10) {  // plein écran avec un fond ASCII : il passe derrière les paroles, assombri pour les lire
-        artBg(dl, a, b, bg, 16 * g_set.asciiSize);
-        dl->AddRectFilled(a, b, col(0, 0, 0, 0.35f));
-        return;
-    }
-    if (g_full) {  // plein écran : la pochette floutée en grand, qui dérive lentement (comme Apple Music)
-        Track* t = current();
-        float tm = g_set.animations ? (float)ImGui::GetTime() : 0, W = b.x - a.x, H = b.y - a.y, R = std::max(W, H) * 0.75f;
-        if (g_set.animations) g_animBg = true;
-        ImVec2 c{a.x + W * (0.5f + 0.06f * sinf(tm * 0.07f)), a.y + H * (0.5f + 0.06f * cosf(tm * 0.05f))};
-        float z = R * (1.0f + 0.08f * sinf(tm * 0.04f));
-        dl->AddRectFilled(a, b, col(0.02f, 0.02f, 0.03f));
-        if (ImTextureID tx = t ? tex(t->image, 64, true) : 0) {
-            dl->AddImage(tx, c - ImVec2{z, z}, c + ImVec2{z, z});
-            if (auto it = g_pal.find(t->image); it != g_pal.end())  // deux taches de couleur de la pochette qui tournent
-                for (int i = 0; i < 2; i++) glow(dl, {a.x + W * (0.5f + 0.35f * cosf(tm * 0.09f + i * 3.1f)), a.y + H * (0.5f + 0.3f * sinf(tm * 0.11f + i * 3.1f))}, R * 0.7f, it->second.c[i], 0.35f);
+// Image qui s'efface vers la droite : pleine jusqu'à `from` (fraction de la largeur), puis transparente au bord (courbe douce).
+static void imageFade(ImDrawList* dl, ImTextureID tx, ImVec2 a, ImVec2 b, float from, float alpha = 1, bool down = false, bool both = false) {  // down : vers le bas (écran vertical) ; both : des deux côtés, pleine au milieu
+    const int N = 16;  // bandes : la transparence passe d'un sommet à l'autre
+    auto al = [&](float u) { if (both) u = std::fabs(2 * u - 1); float t = u <= from ? 0 : (u - from) / (1 - from); return (ImU32)(255 * alpha * (1 - t * t * (3 - 2 * t))) << IM_COL32_A_SHIFT | 0x00FFFFFF; };
+    dl->PushTexture(tx);
+    dl->PrimReserve(6 * N, 4 * N);
+    for (int k = 0; k < N; k++) {
+        float u0 = both ? k / (float)N : k == 0 ? 0 : from + (1 - from) * (k - 1) / (N - 1), u1 = both ? (k + 1) / (float)N : from + (1 - from) * k / (N - 1);
+        ImDrawIdx i = (ImDrawIdx)dl->_VtxCurrentIdx;
+        dl->PrimWriteIdx(i); dl->PrimWriteIdx(i + 1); dl->PrimWriteIdx(i + 2); dl->PrimWriteIdx(i); dl->PrimWriteIdx(i + 2); dl->PrimWriteIdx(i + 3);
+        if (down) {
+            float y0 = a.y + (b.y - a.y) * u0, y1 = a.y + (b.y - a.y) * u1;
+            dl->PrimWriteVtx({a.x, y0}, {0, u0}, al(u0)); dl->PrimWriteVtx({b.x, y0}, {1, u0}, al(u0));
+            dl->PrimWriteVtx({b.x, y1}, {1, u1}, al(u1)); dl->PrimWriteVtx({a.x, y1}, {0, u1}, al(u1));
+        } else {
+            float x0 = a.x + (b.x - a.x) * u0, x1 = a.x + (b.x - a.x) * u1;
+            dl->PrimWriteVtx({x0, a.y}, {u0, 0}, al(u0)); dl->PrimWriteVtx({x1, a.y}, {u1, 0}, al(u1));
+            dl->PrimWriteVtx({x1, b.y}, {u1, 1}, al(u1)); dl->PrimWriteVtx({x0, b.y}, {u0, 1}, al(u0));
         }
-        dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.55f), col(0, 0, 0, 0.45f), col(0, 0, 0, 0.62f), col(0, 0, 0, 0.72f));  // pochettes claires : texte lisible
-        return;
     }
-    if (g_mini) {  // mini-lecteur : toujours la pochette floutée (comme le lecteur d'Apple), assombrie pour le texte
-        Track* t = current();
-        float v = std::max(0.f, (1 - (b.y - a.y) / (b.x - a.x)) * 0.5f);  // fenêtre large : on garde la bande du milieu
-        if (ImTextureID tx = t ? tex(t->image, 64, true) : 0) dl->AddImage(tx, a, b, {0, v}, {1, 1 - v});
-        else dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(tint), ImGui::GetColorU32(tint), ImGui::GetColorU32(scale(tint, 0.4f)), ImGui::GetColorU32(scale(tint, 0.4f)));
-        dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.55f), col(0, 0, 0, 0.45f), col(0, 0, 0, 0.62f), col(0, 0, 0, 0.72f));  // pochettes claires : le texte blanc reste lisible
-        return;
-    }
+    dl->PopTexture();
+}
+
+// Pochette en grand : la plus haute définition que donne le service (les listes n'utilisent que la petite).
+static std::string hiRes(std::string u) {
+    auto swap = [&](const char* a, const char* b) { if (size_t p = u.find(a); p != std::string::npos) { u.replace(p, strlen(a), b); return true; } return false; };
+    if (u.find("i.scdn.co/image/") != std::string::npos) swap("00001e02", "0000b273") || swap("00004851", "0000b273");  // Spotify : 300 / 64 -> 640 px
+    else if (u.find("sndcdn.com") != std::string::npos) swap("-t300x300.", "-t500x500.") || swap("-large.", "-t500x500.");  // SoundCloud
+    else if (u.find("mzstatic.com") != std::string::npos) swap("300x300", "1000x1000") || swap("100x100", "1000x1000");  // Apple / iTunes
+    else if (u.find("dzcdn.net") != std::string::npos) swap("250x250", "1000x1000");  // Deezer
+    return u;
+}
+
+// Pochette du titre en cours, en haute définition (la petite en attendant) ; la précédente tant que la nouvelle n'est pas chargée. alpha : elle apparaît en douceur.
+static ImTextureID coverHD(float& alpha) {
+    static std::string shown;
+    static double t = -10;
+    auto get = [](const std::string& u) { ImTextureID x = tex(hiRes(u), 1280); return x ? x : tex(u, 300); };
+    if (g_cur.image != shown && (g_cur.image.empty() || get(g_cur.image))) { shown = g_cur.image; t = bgTime(); }
+    alpha = g_set.animations ? (float)std::min(1.0, (bgTime() - t) / 0.6) : 1.f;
+    if (alpha < 1) g_anim = true;
+    return get(shown);
+}
+
+// La pochette floutée en grand, qui dérive lentement, avec deux taches de ses couleurs (comme Apple Music).
+static void coverBackdrop(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+    static std::string cur, prev;
+    static double fadeT = 0;
+    Track* t = current();
+    std::string img = t ? t->image : "";
+    if (img != cur && (img.empty() || tex(img, 64, true))) { prev = cur; cur = img; fadeT = bgTime(); }  // change quand la nouvelle est prête
+    float k = g_set.animations ? (float)std::min(1.0, (bgTime() - fadeT) / 0.8) : 1.f;
+    if (k < 1) g_anim = true;
+    float tm = g_set.animations ? (float)bgTime() : 0, W = b.x - a.x, H = b.y - a.y, R = std::max(W, H) * 0.75f;
+    if (g_set.animations) g_animSlow = true;
+    ImVec2 c{a.x + W * (0.5f + 0.06f * sinf(tm * 0.07f)), a.y + H * (0.5f + 0.06f * cosf(tm * 0.05f))};
+    float z = R * (1.0f + 0.08f * sinf(tm * 0.04f));
+    dl->AddRectFilled(a, b, col(0.02f, 0.02f, 0.03f));
+    if (k < 1 && !prev.empty()) fillImage(dl, c - ImVec2{z, z}, c + ImVec2{z, z}, prev, 64, true);
+    if (!cur.empty()) fillImage(dl, c - ImVec2{z, z}, c + ImVec2{z, z}, cur, 64, true, col(1, 1, 1, k));
+    if (auto it = g_pal.find(cur); it != g_pal.end())  // deux taches de couleur de la pochette qui tournent
+        for (int i = 0; i < 2; i++) glow(dl, {a.x + W * (0.5f + 0.35f * cosf(tm * 0.09f + i * 3.1f)), a.y + H * (0.5f + 0.3f * sinf(tm * 0.11f + i * 3.1f))}, R * 0.7f, it->second.c[i], 0.35f);
+}
+
+// Le fond choisi dans les réglages : dans la fenêtre (screens vide), ou étalé sur le bureau (photos : une par écran, comme Windows ; rien d'assombri, il n'y a pas de texte à lire devant).
+static void paintBg(ImDrawList* dl, ImVec2 a, ImVec2 b, const std::vector<ImVec4>& screens) {
+    int bg = g_set.bg;
+    ImVec4 tint{g_set.tint[0], g_set.tint[1], g_set.tint[2], 1};
     if (bg == 6) { halloweenNight(dl, a, b); drawParticles(dl, a, b); return; }
-    if (bg >= 10) { artBg(dl, a, b, bg, 14 * g_set.asciiSize); drawParticles(dl, a, b); return; }  // 10 à 18 : fonds ASCII
+    if (bg >= 10) {  // ASCII et visualiseur ; sur le bureau, le centre de la scène est au milieu de l'écran principal
+        ImVec2 p0 = a, p1 = b;
+        if (!screens.empty()) {
+            ImVec2 c{screens[0].x + screens[0].z / 2, screens[0].y + screens[0].w / 2}, h{std::max(c.x - a.x, b.x - c.x), std::max(c.y - a.y, b.y - c.y)};
+            p0 = c - h; p1 = c + h;
+        }
+        artBg(dl, p0, p1, bg, 14 * g_set.asciiSize);
+        drawParticles(dl, a, b);
+        return;
+    }
     if (bg == 2) {  // fond uni : dégradé de la teinte du thème
         ImU32 top = ImGui::GetColorU32(tint), bot = ImGui::GetColorU32(scale(tint, 0.4f));
         dl->AddRectFilledMultiColor(a, b, top, top, bot, bot);
@@ -4348,17 +4513,23 @@ static void drawBackground(ImGuiViewport* vp) {
     }
     dl->AddRectFilled(a, b, ImGui::GetColorU32(tint));
     Track* t = current();
-    if (bg >= 7) evaWallpaper(dl, a, b);  // 7 Evangelion, 8 Code Geass, 9 Bleach
-    else if (bg >= 3) {  // 3 dégradé de la pochette (façon Apple Music), 4 néon, 5 aurore animée
+    if (bg >= 7) {  // 7 Evangelion, 8 Code Geass, 9 Bleach
+        if (screens.empty()) evaWallpaper(dl, a, b);
+        for (auto& m : screens) evaWallpaper(dl, {m.x, m.y}, {m.x + m.z, m.y + m.w});
+    }
+    else if (bg == 3 && t) {  // la pochette nette et entière au milieu (de la fenêtre ou de l'écran principal), ses bords se fondent dans son flou
+        coverBackdrop(dl, a, b);
+        ImVec4 m = screens.empty() ? ImVec4{a.x, a.y, b.x - a.x, b.y - a.y} : screens[0];
+        ImVec2 h = ImVec2{1, 1} * (std::min(m.z, m.w) / 2), c{m.x + m.z / 2, m.y + m.w / 2};
+        float k;
+        if (ImTextureID tx = coverHD(k)) imageFade(dl, tx, c - h, c + h, 0.5f, k, m.w > m.z, true);
+    }
+    else if (bg >= 3) {  // 4 néon, 5 aurore animée (et 3 quand rien ne joue)
         float W = b.x - a.x, H = b.y - a.y, R = std::max(W, H);
         ImVec4 ac = acc(), c[4] = {ac, {0.10f, 0.85f, 1.00f, 1}, {0.55f, 0.25f, 1.00f, 1}, scale(ac, 0.7f)};  // accent + cyan + violet néon
-        if (bg == 3 && t) {
-            tex(t->image, 64, true);
-            if (auto it = g_pal.find(t->image); it != g_pal.end()) std::copy(it->second.c, it->second.c + 4, c);
-        }
         float tm = 0;
         if (bg == 5 && g_set.animations) {
-            tm = (float)ImGui::GetTime() * 3;
+            tm = (float)bgTime() * 3;
             g_animBg = true;
             for (auto& ci : c) {  // les couleurs tournent lentement sur le cercle chromatique
                 float h, sat, v;
@@ -4372,21 +4543,21 @@ static void drawBackground(ImGuiViewport* vp) {
             {a.x + W * (0.85f + amp * 0.10f * cosf(tm * 0.13f)), a.y + H * (0.15f + amp * 0.14f * sinf(tm * 0.19f))},
             {a.x + W * (0.20f + amp * 0.14f * cosf(tm * 0.11f)), a.y + H * (0.85f + amp * 0.10f * sinf(tm * 0.23f))},
             {a.x + W * (0.80f + amp * 0.12f * sinf(tm * 0.15f)), a.y + H * (0.80f + amp * 0.12f * cosf(tm * 0.12f))}};
-        if (bg == 3) dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(scale(c[0], 0.55f)), ImGui::GetColorU32(scale(c[1], 0.55f)),
-                                                 ImGui::GetColorU32(scale(c[3], 0.55f)), ImGui::GetColorU32(scale(c[2], 0.55f)));
-        for (int i = 0; i < 4; i++) glow(dl, p[i], R * (bg == 3 ? 0.6f : 0.42f), c[i], bg == 3 ? 0.9f : 0.6f);
+        for (int i = 0; i < 4; i++) glow(dl, p[i], R * 0.42f, c[i], 0.6f);
     } else {
         static std::string cur, prev;
         static double fadeT = 0;
         std::string img = t && bg == 0 ? t->image : "";
-        if (img != cur && (img.empty() || tex(img, 64, true))) { prev = cur; cur = img; fadeT = ImGui::GetTime(); }  // change quand la nouvelle est prête
-        float fade = g_set.animations ? (float)std::min(1.0, (ImGui::GetTime() - fadeT) / 0.8) : 1.f;
+        if (img != cur && (img.empty() || tex(img, 64, true))) { prev = cur; cur = img; fadeT = bgTime(); }  // change quand la nouvelle est prête
+        float fade = g_set.animations ? (float)std::min(1.0, (bgTime() - fadeT) / 0.8) : 1.f;
         if (fade < 1) g_anim = true;
         auto draw = [&](const std::string& s, float alpha) {
             ImU32 tc = col(1, 1, 1, alpha);
             if (ImTextureID tx = s.empty() ? 0 : tex(s, 64, true)) {
                 float W = b.x - a.x, H = b.y - a.y, u = W > H ? 0 : (1 - W / H) / 2, v = W > H ? (1 - H / W) / 2 : 0;
                 dl->AddImage(tx, a, b, {u, v}, {1 - u, 1 - v}, tc);
+            } else if (!screens.empty()) {
+                for (auto& m : screens) fillImage(dl, {m.x, m.y}, {m.x + m.z, m.y + m.w}, g_wall, 160, true, tc);
             } else if (ImTextureID wt = tex(g_wall, 160, true)) {  // pas de pochette : fond d'écran flouté, aligné sur l'écran = verre dépoli
                 ImVec2 uv0{0, 0}, uv1{1, 1};
                 plat::wallpaperUV(uv0, uv1);
@@ -4396,12 +4567,40 @@ static void drawBackground(ImGuiViewport* vp) {
         draw(prev, 1);
         draw(cur, fade);
     }
-    if (g_set.tintAmt > 0) dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4{tint.x, tint.y, tint.z, g_set.tintAmt}));  // teinte du thème
-    float d = g_set.dim;
-    dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, d * 0.65f), col(0, 0, 0, d * 0.65f), col(0, 0, 0, std::min(1.f, d * 1.35f)), col(0, 0, 0, std::min(1.f, d * 1.35f)));
+    if (screens.empty()) {
+        if (g_set.tintAmt > 0) dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4{tint.x, tint.y, tint.z, g_set.tintAmt}));  // teinte du thème
+        float d = g_set.dim;
+        dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, d * 0.65f), col(0, 0, 0, d * 0.65f), col(0, 0, 0, std::min(1.f, d * 1.35f)), col(0, 0, 0, std::min(1.f, d * 1.35f)));
+    }
     drawParticles(dl, a, b);
 }
 
+static void drawBackground(ImGuiViewport* vp) {
+    ImDrawList* dl = ImGui::GetBackgroundDrawList();
+    ImVec2 a = vp->Pos, b = vp->Pos + vp->Size;
+    ImVec4 tint{g_set.tint[0], g_set.tint[1], g_set.tint[2], 1};
+    int bg = g_set.bg;
+    g_animBg = g_animSlow = false;
+    if (g_full && bg >= 10) {  // plein écran avec un fond ASCII : il passe derrière les paroles, assombri pour les lire
+        artBg(dl, a, b, bg, 16 * g_set.asciiSize);
+        dl->AddRectFilled(a, b, col(0, 0, 0, 0.35f));
+        return;
+    }
+    if (g_full) {  // plein écran : la pochette floutée en grand, qui dérive lentement (comme Apple Music)
+        coverBackdrop(dl, a, b);
+        dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.55f), col(0, 0, 0, 0.45f), col(0, 0, 0, 0.62f), col(0, 0, 0, 0.72f));  // pochettes claires : texte lisible
+        return;
+    }
+    if (g_mini) {  // mini-lecteur : toujours la pochette floutée (comme le lecteur d'Apple), assombrie pour le texte
+        Track* t = current();
+        float v = std::max(0.f, (1 - (b.y - a.y) / (b.x - a.x)) * 0.5f);  // fenêtre large : on garde la bande du milieu
+        if (ImTextureID tx = t ? tex(t->image, 64, true) : 0) dl->AddImage(tx, a, b, {0, v}, {1, 1 - v});
+        else dl->AddRectFilledMultiColor(a, b, ImGui::GetColorU32(tint), ImGui::GetColorU32(tint), ImGui::GetColorU32(scale(tint, 0.4f)), ImGui::GetColorU32(scale(tint, 0.4f)));
+        dl->AddRectFilledMultiColor(a, b, col(0, 0, 0, 0.55f), col(0, 0, 0, 0.45f), col(0, 0, 0, 0.62f), col(0, 0, 0, 0.72f));  // pochettes claires : le texte blanc reste lisible
+        return;
+    }
+    paintBg(dl, a, b, {});
+}
 static void setTopmost() { plat::setTopmost(g_set.topmost || g_mini); }
 static bool g_miniLyrics = false;
 static int miniHeight() { return (int)((g_miniLyrics ? 272 : 156) * S); }
@@ -5094,11 +5293,10 @@ static int g_partyRole = 0;  // 0 non, 1 hôte, 2 invité
 static std::string g_partyCode;
 static std::atomic<int> g_partyGen{0};
 static json g_partyIn;       // dernier état reçu (g_mx)
-static long long unixMs() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
 static std::string partyUrl() { return "https://ntfy.sh/glass-party-" + g_partyCode; }
 static void partyPublish() {
     json j = {{"u", g_cur.local ? "party:" + g_cur.title + "|" + g_cur.artist : g_cur.uri}, {"ti", g_cur.title}, {"ar", g_cur.artist}, {"al", g_cur.album},
-              {"im", g_cur.local ? "" : g_cur.image}, {"ms", g_cur.ms}, {"p", posMs()}, {"pl", isPlaying()}, {"ts", unixMs()}};
+              {"im", g_cur.local ? "" : g_cur.image}, {"ms", g_cur.ms}, {"p", posMs()}, {"pl", isPlaying()}, {"ts", nowId()}};
     std::thread([url = partyUrl(), b = j.dump()] { plat::httpPost(url, b, ""); }).detach();
 }
 static void partyStart(bool host, const std::string& code) {
@@ -5153,10 +5351,58 @@ static void partyTick() {  // g_mx tenu
     }
     if (g_loading) return;
     bool pl = st.value("pl", false);
-    double target = st.value("p", 0.0) + (pl ? (double)(unixMs() - st.value("ts", 0LL)) : 0);
+    double target = st.value("p", 0.0) + (pl ? (double)(nowId() - st.value("ts", 0LL)) : 0);
     if (pl != isPlaying()) togglePlay();
     if (std::fabs(posMs() - target) > 3000) seekMs(target);
     synced = true;
+}
+
+// Un morceau de la phrase chantée, animé (style 1 à 5) : fill = largeur déjà chantée, u = échelle, ink = couleur du texte, a4 = couleur des lueurs.
+static void sungText(ImDrawList* dl, ImFont* f, float fs, ImVec2 tp, const char* sb, const char* se, float sw, float lh, float fill, int ls, float on, int idx, float u, ImVec4 a4, ImVec4 ink, bool first) {
+    float tt = (float)fmod(now(), 3600);
+    auto tone = [&](float a) { return ImGui::GetColorU32(ImVec4{ink.x, ink.y, ink.z, a}); };
+    ImU32 full = tone(on), dim = tone(ls == 1 ? 0.1f * on : 0.3f * on);
+    if (ls == 1) {  // machine à écrire : seul le texte déjà chanté apparaît, curseur qui clignote
+        dl->PushClipRect(tp, tp + ImVec2{fill, lh}, true); dl->AddText(f, fs, tp, full, sb, se); dl->PopClipRect();
+        if (fill < sw) {
+            dl->AddText(f, fs, tp, dim, sb, se);
+            if (fill > 0 || first) if (fmodf(tt * 2, 1.f) < 0.6f) dl->AddRectFilled(tp + ImVec2{fill + 2 * u, fs * 0.12f}, tp + ImVec2{fill + 2 * u + fs * 0.09f, fs * 1.05f}, ImGui::GetColorU32(a4));
+        }
+    } else {
+        float x = 0;
+        int ci = 0;
+        if (ls == 3 && hash2((int)(tt * 8), idx) > 0.82f) {  // glitch : décalage rouge / cyan par moments
+            dl->AddText(f, fs, tp + ImVec2{3 * u, 0}, IM_COL32(255, 40, 90, 120), sb, se);
+            dl->AddText(f, fs, tp + ImVec2{-3 * u, 0}, IM_COL32(40, 220, 255, 120), sb, se);
+        }
+        for (const char* c = sb; c < se;) {  // lettre par lettre
+            unsigned char b0 = (unsigned char)*c;
+            const char* cn = c + (b0 < 0x80 ? 1 : b0 < 0xE0 ? 2 : b0 < 0xF0 ? 3 : 4);
+            if (cn > se) cn = se;
+            float cwid = f->CalcTextSizeA(fs, FLT_MAX, 0, c, cn).x;
+            bool sung = x + cwid * 0.5f <= fill;
+            ImVec2 o{0, 0};
+            ImU32 cc = sung ? full : dim;
+            if (ls == 2) o.y = sinf(tt * 5 + (tp.x + x) * 0.02f / u) * fs * (sung ? 0.1f : 0.05f);  // vague
+            else if (ls == 3) {  // glitch : des lettres sautent de côté
+                int slot = (int)(tt * 12);
+                if (hash2(slot, ci + idx * 131) > 0.94f) o.x = (hash2(slot, ci + 7) - 0.5f) * fs * 0.5f;
+            } else if (ls == 4) {  // néon : lettres chantées teintées et lumineuses, halo qui pulse
+                if (sung) {
+                    float pulse = 0.6f + 0.4f * sinf(tt * 4);
+                    for (ImVec2 g : {ImVec2{3 * u, 0}, ImVec2{-3 * u, 0}, ImVec2{0, 3 * u}, ImVec2{0, -3 * u}})
+                        dl->AddText(f, fs, tp + ImVec2{x, 0} + g, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.3f * pulse * on}), c, cn);
+                    cc = ImGui::GetColorU32(ImVec4{0.6f * ink.x + 0.4f * a4.x, 0.6f * ink.y + 0.4f * a4.y, 0.6f * ink.z + 0.4f * a4.z, on});
+                }
+            } else if (ls == 5) {  // montée : chaque lettre monte à sa place quand elle est chantée
+                float v = std::clamp((fill - x) / (fs * 1.5f), 0.f, 1.f);
+                o.y = (1 - v) * fs * 0.3f;
+                cc = tone((0.18f + 0.82f * v) * std::max(on, 0.3f));
+            }
+            dl->AddText(f, fs, tp + ImVec2{x, 0} + o, cc, c, cn);
+            x += cwid; c = cn; ci++;
+        }
+    }
 }
 
 static void lyricsView(bool header = true) {  // header = false : colonne des paroles du lecteur plein écran
@@ -5290,50 +5536,7 @@ static void lyricsView(bool header = true) {  // header = false : colonne des pa
                 for (ImVec2 o : {ImVec2{2 * S, 0}, ImVec2{-2 * S, 0}, ImVec2{0, 2 * S}, ImVec2{0, -2 * S}})
                     ldl->AddText(f, fs, tp + o, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.28f * g_set.neon * on}), sb, se);
             if (i == curLine && g_set.lyricsStyle) {  // ligne chantée animée (réglage « Sung line animation »)
-                int ls = g_set.lyricsStyle;
-                float tt = (float)ImGui::GetTime(), fill = std::clamp(done - acc0, 0.f, sw);
-                ImU32 full = col(1, 1, 1, on), dim = col(1, 1, 1, ls == 1 ? 0.1f : 0.3f);
-                if (ls == 1) {  // machine à écrire : seul le texte déjà chanté apparaît, curseur qui clignote
-                    ldl->PushClipRect(tp, tp + ImVec2{fill, lh}, true); ldl->AddText(f, fs, tp, full, sb, se); ldl->PopClipRect();
-                    if (fill < sw) {
-                        ldl->AddText(f, fs, tp, dim, sb, se);
-                        if (fill > 0 || k == 0) if (fmodf(tt * 2, 1.f) < 0.6f) ldl->AddRectFilled(tp + ImVec2{fill + 2 * S, fs * 0.12f}, tp + ImVec2{fill + 2 * S + fs * 0.09f, fs * 1.05f}, ImGui::GetColorU32(a4));
-                    }
-                } else {
-                    float x = 0;
-                    int ci = 0;
-                    if (ls == 3 && hash2((int)(tt * 8), i) > 0.82f) {  // glitch : décalage rouge / cyan par moments
-                        ldl->AddText(f, fs, tp + ImVec2{3 * S, 0}, IM_COL32(255, 40, 90, 120), sb, se);
-                        ldl->AddText(f, fs, tp + ImVec2{-3 * S, 0}, IM_COL32(40, 220, 255, 120), sb, se);
-                    }
-                    for (const char* c = sb; c < se;) {  // lettre par lettre
-                        unsigned char b0 = (unsigned char)*c;
-                        const char* cn = c + (b0 < 0x80 ? 1 : b0 < 0xE0 ? 2 : b0 < 0xF0 ? 3 : 4);
-                        if (cn > se) cn = se;
-                        float cwid = f->CalcTextSizeA(fs, FLT_MAX, 0, c, cn).x;
-                        bool sung = x + cwid * 0.5f <= fill;
-                        ImVec2 o{0, 0};
-                        ImU32 cc = sung ? full : dim;
-                        if (ls == 2) o.y = sinf(tt * 5 + (sp.x + x) * 0.02f / S) * fs * (sung ? 0.1f : 0.05f);  // vague
-                        else if (ls == 3) {  // glitch : des lettres sautent de côté
-                            int slot = (int)(tt * 12);
-                            if (hash2(slot, ci + i * 131) > 0.94f) o.x = (hash2(slot, ci + 7) - 0.5f) * fs * 0.5f;
-                        } else if (ls == 4) {  // néon : lettres chantées teintées et lumineuses, halo qui pulse
-                            if (sung) {
-                                float pulse = 0.6f + 0.4f * sinf(tt * 4);
-                                for (ImVec2 g : {ImVec2{3 * S, 0}, ImVec2{-3 * S, 0}, ImVec2{0, 3 * S}, ImVec2{0, -3 * S}})
-                                    ldl->AddText(f, fs, tp + ImVec2{x, 0} + g, ImGui::GetColorU32(ImVec4{a4.x, a4.y, a4.z, 0.3f * pulse * on}), c, cn);
-                                cc = ImGui::GetColorU32(ImVec4{0.6f + 0.4f * a4.x, 0.6f + 0.4f * a4.y, 0.6f + 0.4f * a4.z, on});
-                            }
-                        } else if (ls == 5) {  // montée : chaque lettre monte à sa place quand elle est chantée
-                            float u = std::clamp((fill - x) / (fs * 1.5f), 0.f, 1.f);
-                            o.y = (1 - u) * fs * 0.3f;
-                            cc = col(1, 1, 1, (0.18f + 0.82f * u) * std::max(on, 0.3f));
-                        }
-                        ldl->AddText(f, fs, tp + ImVec2{x, 0} + o, cc, c, cn);
-                        x += cwid; c = cn; ci++;
-                    }
-                }
+                sungText(ldl, f, fs, tp, sb, se, sw, lh, std::clamp(done - acc0, 0.f, sw), g_set.lyricsStyle, on, i, S, a4, {1, 1, 1, 1}, k == 0);
             } else {
             ldl->AddText(f, fs, tp, col(1, 1, 1, i == curLine ? 0.42f + 0.2f * (1 - on) : alpha), sb, se);
             if (i == curLine) {  // partie déjà chantée : blanc plein, se remplit de gauche à droite
@@ -5830,643 +6033,849 @@ static void finishRestore() {  // au lancement, avant de lire quoi que ce soit ;
     fs::remove_all(tmp, ec);
 }
 
+// Réglages : catégories (menu de gauche) et réglages que la recherche rapide (Ctrl+K) sait ouvrir.
+#ifdef _WIN32
+#define ICO(win, mac) win
+#else
+#define ICO(win, mac) mac
+#endif
+static const struct { const char *name, *icon, *more; } kSetPages[] = {
+    {"Themes", ICO(u8"\uE771", u8"\uE40A"), "gallery import export share community"}, {"Appearance", ICO(u8"\uE790", u8"\uE3AE"), "colors glass text font logo effects"},
+    {"Background", ICO(u8"\uE8B9", u8"\uE3F4"), "wallpaper ascii visualizer image cover"},
+#ifdef _WIN32
+    {"Desktop & games", u8"\uE7FC", "wallpaper overlay lyrics stats"},
+#endif
+    {"Lyrics", ICO(u8"\uE720", u8"\uE029"), "translation karaoke ai"}, {"Sound", ICO(u8"\uE767", u8"\uE050"), "playback equalizer source"},
+    {"Accounts", ICO(u8"\uE77B", u8"\uE7FD"), "spotify apple music soundcloud sign in log out"}, {"Discord & friends", ICO(u8"\uE716", u8"\uE7EF"), "status listen together"},
+    {"Shortcuts", ICO(u8"\uE765", u8"\uE312"), "keyboard keys"}, {"System", ICO(u8"\uE770", u8"\uE30A"), "window notifications update backup"}};
+#undef ICO
+static const struct { const char *name, *page, *more; } kSetOpts[] = {
+    {"Day and night themes", "Themes", "hour schedule"}, {"Accent color", "Appearance", "theme"}, {"Color from cover", "Appearance", "accent album"}, {"Background tint", "Appearance", "color"},
+    {"Panel transparency", "Appearance", "glass"}, {"Darken background", "Appearance", "dim"}, {"Corner rounding", "Appearance", "corners"}, {"Neon glow", "Appearance", ""}, {"Font", "Appearance", "text"},
+    {"Text size", "Appearance", "zoom"}, {"List density", "Appearance", "compact"}, {"Album column", "Appearance", ""}, {"Animations", "Appearance", "effects"}, {"Particles", "Appearance", "sakura snow halloween"},
+    {"Vinyl in full screen", "Appearance", "record"}, {"Glass logo", "Appearance", "icon"},
+#ifdef _WIN32
+    {"Animated desktop wallpaper", "Desktop & games", "ascii background"}, {"Stats on the desktop", "Desktop & games", "card"}, {"Lyrics on the desktop", "Desktop & games", "wallpaper cover full screen"},
+    {"Pause during games", "Desktop & games", "fps performance full screen"}, {"Overlay", "Desktop & games", "game lyrics fps"},
+    {"Close = minimize to tray", "System", ""}, {"Launch at Windows startup", "System", "boot"},
+#endif
+    {"Lyrics size", "Lyrics", "text"}, {"Centered lyrics", "Lyrics", ""}, {"Sung line animation", "Lyrics", "lyrics karaoke glitch neon wave typewriter"}, {"Translate lyrics", "Lyrics", "translation language"},
+    {"Sync lyrics to the audio (AI)", "Lyrics", ""}, {"Write missing lyrics (AI)", "Lyrics", ""}, {"Spotify / Apple Music songs", "Sound", "audio source official youtube"},
+    {"Preloaded songs (YouTube)", "Sound", "offline"}, {"YouTube audio cache", "Sound", "clear"}, {"Speed (files / YouTube)", "Sound", ""}, {"Crossfade", "Sound", "fade"}, {"Radio at end of list", "Sound", ""},
+    {"Stop at end of list", "Sound", ""}, {"Equalizer", "Sound", "bass treble"}, {"Spotify", "Accounts", "account sign in log out premium free"}, {"Apple Music", "Accounts", "account sign in"},
+    {"SoundCloud", "Accounts", "account sign in"}, {"Discord status", "Discord & friends", "lyrics get glass spotify"}, {"Listen together", "Discord & friends", "party session code"},
+    {"Keyboard media keys", "Shortcuts", ""}, {"Always on top", "System", "window"}, {"Notification on song change", "System", ""}, {"Notification on new releases", "System", "artist"},
+    {"Version", "System", "update changelog"}, {"Full backup", "System", "restore export"}};
+static const char kLyrStyles[] = "Classic (karaoke fill)\0Typewriter\0Wave\0Glitch\0Neon\0Rise\0";
+static bool g_openQuick = false;
+
 static void settingsView() {
     static long long cacheBytes = -1;
     static double cacheT = 0;
-    if (now() - cacheT > 5) { cacheBytes = dirSize((g_dir / "cache")); cacheT = now(); }
+    static std::string page = "Themes", flash;  // catégorie ouverte ; réglage à montrer (recherche rapide), allumé un instant
+    static double flashT = -10;
+    static int goN = 0;
     bool changed = false;
+    if (!g_goSection.empty()) {  // demandé par la recherche rapide ou un menu : la catégorie, puis le réglage
+        for (auto& p : kSetPages) if (g_goSection == p.name) page = p.name;
+        for (auto& o : kSetOpts) if (g_goSection == o.name) page = o.page;
+        if (goN++ == 0) { flash = g_goSection; flashT = now(); }
+        else if (goN > 3) { g_goSection.clear(); goN = 0; }  // la page met une image ou deux à connaître sa hauteur
+    }
+    if (page == "Sound" && now() - cacheT > 5) { cacheBytes = dirSize((g_dir / "cache")); cacheT = now(); }
     ImGui::PushFont(g_bold, 34); ImGui::TextUnformatted("Settings"); ImGui::PopFont();
     ImGui::Spacing();
-    auto section = [](const char* s) { ImGui::Spacing(); ImGui::Spacing(); if (g_goSection == s) { ImGui::SetScrollHereY(0.1f); g_goSection.clear(); } ImGui::PushFont(g_bold, 18); ImGui::TextUnformatted(s); ImGui::PopFont(); ImGui::Separator(); ImGui::Spacing(); };
-    float lw = 300 * S;  // assez large pour les libellés longs (sinon ils passent sous les contrôles)
-    auto label = [&](const char* s) { ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(s); ImGui::SameLine(lw); ImGui::SetNextItemWidth(280 * S); };
+    // à gauche, les catégories
+    ImGui::BeginChild("setnav", {186 * S, 0}, 0, ImGuiWindowFlags_NoBackground);
+    if (ImGui::Button("Find a setting...", {-FLT_MIN, 0})) g_openQuick = true;
+    ImGui::SetItemTooltip("Ctrl+K: type the name of a setting");
+    ImGui::Dummy({0, 4 * S});
+    for (auto& p : kSetPages) {
+        ImVec2 at = ImGui::GetCursorScreenPos(), sz{ImGui::GetContentRegionAvail().x, 38 * S};
+        bool sel = page == p.name;
+        if (ImGui::InvisibleButton(p.name, sz)) page = p.name;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        rowHighlight(dl, at, sz, sel);
+        iconAt(dl, at + ImVec2{22 * S, sz.y * 0.5f}, p.icon, 16 * S, sel ? accU() : col(1, 1, 1, 0.8f));
+        dl->AddText(sel ? g_bold : ImGui::GetFont(), 14.5f * S, at + ImVec2{42 * S, sz.y * 0.5f - 9.5f * S}, col(1, 1, 1, sel ? 1.f : 0.8f), p.name);
+    }
+    ImGui::EndChild();
+    ImGui::SameLine(0, 14 * S);
 
-    ImGui::BeginChild("set", {0, 0}, 0, ImGuiWindowFlags_NoBackground);
-    section("Themes");
-    {  // cartes de thème cliquables
-        float cw = 150 * S, chh = 74 * S, x0 = ImGui::GetCursorPosX(), avail = ImGui::GetContentRegionAvail().x;
-        int perRow = std::max(1, (int)(avail / (cw + 10 * S))), n = 0, del = -1;
-        auto card = [&](const Theme& t, const char* name) {  // true = cliquée
-            if (n++ % perRow) ImGui::SameLine(); else ImGui::SetCursorPosX(x0);
-            ImGui::PushID(n);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            bool click = ImGui::InvisibleButton("##t", {cw, chh});
-            bool hov = ImGui::IsItemHovered();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            float lift = animTo(ImGui::GetID("##lift"), ImGui::IsItemActive() ? 0.f : hov ? 3 * S : 0.f, 16), cr = 12 * S;
-            p.y -= lift;  // la carte se soulève au survol
-            for (int i = 1; i <= 3; i++) dl->AddRectFilled(p + ImVec2{0, i * 2.f * S + lift}, p + ImVec2{cw, chh + i * 2.f * S + lift}, col(0, 0, 0, 0.06f + 0.03f * lift / (3 * S)), cr + i * 2 * S);
-            dl->AddRectFilled(p, p + ImVec2{cw, chh}, ImGui::GetColorU32(ImVec4{t.tint[0] + 0.06f, t.tint[1] + 0.06f, t.tint[2] + 0.06f, 1}), cr);
-            for (int i = 1; i <= 5; i++) dl->AddRectFilled(p + ImVec2{0, chh * (1 - i / 5.f)}, p + ImVec2{cw, chh}, col(0, 0, 0, 0.09f), cr, ImDrawFlags_RoundCornersBottom);  // plus sombre en bas
-            dl->AddRect(p, p + ImVec2{cw, chh}, hov ? ImGui::GetColorU32(ImVec4{t.acc[0], t.acc[1], t.acc[2], 0.9f}) : col(1, 1, 1, 0.12f), cr, 0, hov ? 2 * S : 1 * S);
-            dl->AddCircleFilled(p + ImVec2{20 * S, 22 * S}, 9 * S, ImGui::GetColorU32(ImVec4{t.acc[0], t.acc[1], t.acc[2], 1}));
-            dl->AddRectFilled(p + ImVec2{36 * S, 16 * S}, p + ImVec2{cw - 14 * S, 28 * S}, col(1, 1, 1, t.glass + 0.08f), 4 * S);
-            if (t.bg == 6) pumpkin(dl, p + ImVec2{cw - 22 * S, chh - 22 * S}, 11 * S, 0.1f, true);
-            if (t.bg == 8) geassSigil(dl, p + ImVec2{cw - 26 * S, chh - 22 * S}, 34 * S, col(1.f, 0.16f, 0.32f));
-            if (t.bg == 9) getsuga(dl, p + ImVec2{cw - 30 * S, chh - 22 * S}, -0.5f, 14 * S, 1, 0, 0, false);
-            if (t.bg == 7) hexagon(dl, p + ImVec2{cw - 22 * S, chh - 22 * S}, 11 * S, col(1.f, 0.42f, 0.1f, 0.25f), col(1.f, 0.5f, 0.15f), 2 * S);
-            dl->AddText(g_bold, 14 * S, p + ImVec2{12 * S, chh - 26 * S}, IM_COL32_WHITE, name);
-            ImGui::PopID();
-            return click;
+    // thème en cours de personnalisation : son nom, les deux pages utiles, enregistrer ou annuler ; reste au-dessus des réglages
+    static bool editing = false;
+    static MyTheme before;  // ce qu'il y avait avant : « Cancel » y revient
+    static char tname[48];
+    auto mine = [&](const char* name) { return std::find_if(g_myThemes.begin(), g_myThemes.end(), [&](const MyTheme& x) { return x.name == name; }); };
+    auto saveTheme = [&] {  // l'apparence actuelle sous le nom tname ; même nom : remplacé
+        MyTheme m = currentTheme(tname);
+        if (auto it = mine(tname); it != g_myThemes.end()) *it = m; else g_myThemes.push_back(m);
+        saveMyThemes();
+        g_status = "Theme \"" + m.name + "\" saved";
+        editing = false;
+    };
+    auto customize = [&](const Theme* t, const std::string& name, const MyTheme* own = nullptr) {  // t nul : à partir de l'apparence actuelle ; own : un thème à toi, modifié sous le même nom
+        if (!editing) before = currentTheme("");
+        if (t) { applyTheme(*t); changed = true; }
+        if (own) g_set.wall = own->wall;
+        std::string n = name;
+        for (int i = 2; !own && mine(n.c_str()) != g_myThemes.end(); i++) n = name + " " + std::to_string(i);  // nouveau thème : un nom libre
+        snprintf(tname, sizeof tname, "%s", n.c_str());
+        editing = true;
+        g_goSection = "Background"; g_anim = true;
+    };
+    ImGui::BeginGroup();
+    if (editing && (page == "Themes" || page == "Appearance" || page == "Background")) {
+        ImVec4 a = acc();
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4{a.x, a.y, a.z, 0.16f});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * S, 10 * S});
+        ImGui::BeginChild("edit", {ImGui::GetContentRegionAvail().x - 8 * S, 0}, ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        auto button = [&](const char* text, bool on) {  // à la suite, ou à la ligne si la fenêtre est étroite
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x + 2 * ImGui::GetStyle().FramePadding.x) ImGui::NewLine();
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{a.x, a.y, a.z, 0.45f});
+            bool r = ImGui::Button(text);
+            if (on) ImGui::PopStyleColor();
+            return r;
         };
-        for (const Theme& t : kThemes) if (card(t, t.name)) { applyTheme(t); changed = true; }
-        for (int i = 0; i < (int)g_myThemes.size(); i++) {
-            MyTheme& m = g_myThemes[i];
-            if (card(m.t, m.name.c_str())) { applyTheme(m.t); g_set.wall = m.wall; changed = true; }
-            ImGui::SetItemTooltip("Your theme · right-click: replace, export or delete");
-            if (ImGui::BeginPopupContextItem(("mt" + std::to_string(i)).c_str())) {
-                if (ImGui::MenuItem("Replace with current settings")) { m = currentTheme(m.name); saveMyThemes(); }
-                if (ImGui::MenuItem("Export (choose a folder)...")) { g_pick = 7; g_pickUri = m.name; }
-                if (ImGui::MenuItem("Delete")) del = i;
+        ImGui::PushFont(g_bold, 16); ImGui::TextUnformatted("Your theme"); ImGui::PopFont();
+        ImGui::SameLine(); ImGui::TextDisabled("change what you like, you see it live");
+        ImGui::SetNextItemWidth(170 * S);
+        ImGui::InputTextWithHint("##tn", "Theme name", tname, sizeof tname);
+        if (button("Background", page == "Background")) page = "Background";
+        if (button("Colors and effects", page == "Appearance")) page = "Appearance";
+        ImGui::BeginDisabled(!tname[0]);
+        if (button(mine(tname) != g_myThemes.end() ? "Save changes" : "Save theme", true)) { saveTheme(); page = "Themes"; }
+        ImGui::EndDisabled();
+        if (button("Cancel", false)) { applyTheme(before.t); g_set.wall = before.wall; changed = true; editing = false; page = "Themes"; }
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        ImGui::Dummy({0, 6 * S});
+    }
+
+    // à droite, les réglages de la catégorie, par cartes
+    ImGui::BeginChild(("set" + page).c_str(), {0, 0}, 0, ImGuiWindowFlags_NoBackground);
+    const float pad = 16 * S, cardW = ImGui::GetContentRegionAvail().x - 8 * S;
+    const float lw = std::clamp(cardW * 0.42f, 230 * S, 290 * S), ctlW = std::clamp(cardW - lw - pad, 120 * S, 280 * S);  // colonne des contrôles, leur largeur
+    ImGuiID cardId = 0;
+    float cardY = 0;
+    ImGui::Indent(pad);
+    auto cardEnd = [&] {  // hauteur de la carte, dessinée derrière à l'image suivante
+        if (cardId) ImGui::GetStateStorage()->SetFloat(cardId, ImGui::GetCursorPosY() - cardY + 8 * S);
+        cardId = 0;
+    };
+    auto section = [&](const char* s) {
+        if (cardId) { cardEnd(); ImGui::Dummy({0, 16 * S}); }
+        if (g_goSection == s) ImGui::SetScrollHereY(0);
+        cardId = ImGui::GetID(s); cardY = ImGui::GetCursorPosY();
+        ImVec2 p = ImGui::GetCursorScreenPos() - ImVec2{pad, 0};
+        if (float h = ImGui::GetStateStorage()->GetFloat(cardId, 0); h > 0) ImGui::GetWindowDrawList()->AddRectFilled(p, p + ImVec2{cardW, h}, col(1, 1, 1, 0.045f), std::min(g_set.rounding, 16.f) * S);
+        ImGui::Dummy({0, 6 * S});
+        ImGui::PushFont(g_bold, 18); ImGui::TextUnformatted(s); ImGui::PopFont();
+        ImGui::Dummy({0, 2 * S});
+    };
+    auto label = [&](const char* s) {
+        if (g_goSection == s) ImGui::SetScrollHereY(0.3f);
+        if (float k = flash == s ? 1 - (float)(now() - flashT) / 2.5f : 0; k > 0) {  // réglage cherché : allumé, puis s'éteint
+            ImVec2 p = ImGui::GetCursorScreenPos() - ImVec2{8 * S, 3 * S};
+            ImVec4 a = acc();
+            ImGui::GetWindowDrawList()->AddRectFilled(p, p + ImVec2{cardW - pad, ImGui::GetFrameHeight() + 6 * S}, ImGui::GetColorU32(ImVec4{a.x, a.y, a.z, 0.35f * std::min(1.f, k * 2)}), 8 * S);
+            g_anim = true;
+        }
+        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(s); ImGui::SameLine(lw); ImGui::SetNextItemWidth(ctlW);
+    };
+    auto hint = [&](const char* s) {  // explication : à côté si elle tient, sinon dessous
+        ImGui::SameLine();
+        if (ImGui::GetContentRegionAvail().x - pad < ImGui::CalcTextSize(s).x) { ImGui::NewLine(); ImGui::SetCursorPosX(lw); }
+        ImGui::PushTextWrapPos(cardW - pad);
+        ImGui::TextDisabled("%s", s);
+        ImGui::PopTextWrapPos();
+    };
+
+    if (page == "Themes") {
+        section("Themes");
+        {  // cartes de thème cliquables
+            float cw = 150 * S, chh = 74 * S, x0 = ImGui::GetCursorPosX(), avail = ImGui::GetContentRegionAvail().x - pad;
+            int perRow = std::max(1, (int)(avail / (cw + 10 * S))), n = 0, del = -1;
+            auto card = [&](const Theme& t, const char* name) {  // 1 = cliquée, 2 = son crayon (personnaliser)
+                if (n++ % perRow) ImGui::SameLine(); else ImGui::SetCursorPosX(x0);
+                ImGui::PushID(n);
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                bool click = ImGui::InvisibleButton("##t", {cw, chh});
+                bool hov = ImGui::IsItemHovered();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                float lift = animTo(ImGui::GetID("##lift"), ImGui::IsItemActive() ? 0.f : hov ? 3 * S : 0.f, 16), cr = 12 * S;
+                p.y -= lift;  // la carte se soulève au survol
+                for (int i = 1; i <= 3; i++) dl->AddRectFilled(p + ImVec2{0, i * 2.f * S + lift}, p + ImVec2{cw, chh + i * 2.f * S + lift}, col(0, 0, 0, 0.06f + 0.03f * lift / (3 * S)), cr + i * 2 * S);
+                dl->AddRectFilled(p, p + ImVec2{cw, chh}, ImGui::GetColorU32(ImVec4{t.tint[0] + 0.06f, t.tint[1] + 0.06f, t.tint[2] + 0.06f, 1}), cr);
+                for (int i = 1; i <= 5; i++) dl->AddRectFilled(p + ImVec2{0, chh * (1 - i / 5.f)}, p + ImVec2{cw, chh}, col(0, 0, 0, 0.09f), cr, ImDrawFlags_RoundCornersBottom);  // plus sombre en bas
+                dl->AddRect(p, p + ImVec2{cw, chh}, hov ? ImGui::GetColorU32(ImVec4{t.acc[0], t.acc[1], t.acc[2], 0.9f}) : col(1, 1, 1, 0.12f), cr, 0, hov ? 2 * S : 1 * S);
+                dl->AddCircleFilled(p + ImVec2{20 * S, 22 * S}, 9 * S, ImGui::GetColorU32(ImVec4{t.acc[0], t.acc[1], t.acc[2], 1}));
+                dl->AddRectFilled(p + ImVec2{36 * S, 16 * S}, p + ImVec2{cw - 14 * S, 28 * S}, col(1, 1, 1, t.glass + 0.08f), 4 * S);
+                if (t.bg == 6) pumpkin(dl, p + ImVec2{cw - 22 * S, chh - 22 * S}, 11 * S, 0.1f, true);
+                if (t.bg == 8) geassSigil(dl, p + ImVec2{cw - 26 * S, chh - 22 * S}, 34 * S, col(1.f, 0.16f, 0.32f));
+                if (t.bg == 9) getsuga(dl, p + ImVec2{cw - 30 * S, chh - 22 * S}, -0.5f, 14 * S, 1, 0, 0, false);
+                if (t.bg == 7) hexagon(dl, p + ImVec2{cw - 22 * S, chh - 22 * S}, 11 * S, col(1.f, 0.42f, 0.1f, 0.25f), col(1.f, 0.5f, 0.15f), 2 * S);
+                dl->AddText(g_bold, 14 * S, p + ImVec2{12 * S, chh - 26 * S}, IM_COL32_WHITE, name);
+                ImVec2 pen = p + ImVec2{cw - 20 * S, 22 * S}, mp = ImGui::GetMousePos();
+                bool onPen = hov && std::hypot(mp.x - pen.x, mp.y - pen.y) < 15 * S;
+                if (hov) {
+                    dl->AddCircleFilled(pen, 13 * S, onPen ? accU() : col(0, 0, 0, 0.6f));
+                    iconAt(dl, pen, I_EDIT, 13 * S, IM_COL32_WHITE);
+                }
+                if (onPen) ImGui::SetTooltip("Customize this theme");
+                ImGui::PopID();
+                return !click ? 0 : onPen ? 2 : 1;
+            };
+            for (const Theme& t : kThemes) if (int c = card(t, t.name)) {
+                if (c == 2) customize(&t, std::string("My ") + t.name); else { applyTheme(t); changed = true; }
+            }
+            for (int i = 0; i < (int)g_myThemes.size(); i++) {
+                MyTheme& m = g_myThemes[i];
+                if (int c = card(m.t, m.name.c_str())) {
+                    if (c == 2) customize(&m.t, m.name, &m); else { applyTheme(m.t); g_set.wall = m.wall; changed = true; }
+                }
+                if (ImGui::BeginPopupContextItem(("mt" + std::to_string(i)).c_str())) {
+                    if (ImGui::MenuItem("Customize")) customize(&m.t, m.name, &m);
+                    if (ImGui::MenuItem("Replace with current settings")) { m = currentTheme(m.name); saveMyThemes(); }
+                    if (ImGui::MenuItem("Export (choose a folder)...")) { g_pick = 7; g_pickUri = m.name; }
+                    if (ImGui::MenuItem("Delete")) del = i;
+                    ImGui::EndPopup();
+                }
+            }
+            if (del >= 0) { pushUndo("Deleted the theme \"" + g_myThemes[del].name + "\"", [m = g_myThemes[del], del] { g_myThemes.insert(g_myThemes.begin() + std::min(del, (int)g_myThemes.size()), m); saveMyThemes(); }); g_myThemes.erase(g_myThemes.begin() + del); saveMyThemes(); }
+            ImGui::SetCursorPosX(x0);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{acc().x, acc().y, acc().z, 0.45f});
+            if (ImGui::Button("Create my theme")) customize(nullptr, "My theme");
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::Button("Import a theme...")) g_pick = 6;
+            ImGui::SameLine();
+            if (ImGui::Button("Themes folder")) { std::error_code ec; fs::create_directories(themeDir(), ec); plat::openUrl(ustr(themeDir())); }
+            ImGui::PushTextWrapPos(cardW - pad);
+            ImGui::TextDisabled("Create my theme starts from what you have now; the pencil on a card starts from that theme. Right-click one of yours to export or delete it.");
+            ImGui::PopTextWrapPos();
+            label("Day and night themes");
+            if (ImGui::Checkbox("##dn", &g_set.dayNight)) {
+                changed = true;
+                g_set.themeSlot = -1;
+                if (g_set.dayNight) pushUndo("Day and night themes turned on", [m = currentTheme("")] { g_set.dayNight = false; applyTheme(m.t); g_set.wall = m.wall; saveSettings(); });
+            }
+            hint("one theme for the day, another for the night");
+            if (g_set.dayNight) {
+                auto choose = [&](const char* id, std::string& name, int& at) {
+                    bool ch = false;
+                    if (ImGui::BeginCombo(id, name.c_str())) {
+                        for (const Theme& t : kThemes) if (ImGui::Selectable(t.name, name == t.name)) { name = t.name; ch = true; }
+                        if (!g_myThemes.empty()) ImGui::SeparatorText("Your themes");
+                        ImGui::PushID("mine");
+                        for (auto& m : g_myThemes) if (ImGui::Selectable(m.name.c_str(), name == m.name)) { name = m.name; ch = true; }
+                        ImGui::PopID();
+                        ImGui::EndCombo();
+                    }
+                    ImGui::SameLine(); ImGui::TextUnformatted("from"); ImGui::SameLine();
+                    ImGui::SetNextItemWidth(110 * S);
+                    char b[16]; snprintf(b, sizeof b, "%02d:00", at);
+                    ImGui::PushID(id);
+                    if (ImGui::BeginCombo("##at", b)) {
+                        for (int h = 0; h < 24; h++) { snprintf(b, sizeof b, "%02d:00", h); if (ImGui::Selectable(b, h == at)) { at = h; ch = true; } }
+                        ImGui::EndCombo();
+                    }
+                    ImGui::PopID();
+                    if (ch) { g_set.themeSlot = -1; changed = true; }
+                };
+                label("Day"); choose("##dday", g_set.dayTheme, g_set.dayAt);
+                label("Night"); choose("##dnight", g_set.nightTheme, g_set.nightAt);
+            }
+            // galerie partagée : thèmes publiés par les utilisateurs (dépôt GitHub public, ajoutés automatiquement)
+            static const char* kThemesRepo = "lanaryy-hash/glass-themes";
+            static std::vector<std::pair<MyTheme, std::string>> community;  // thème, auteur
+            static int commState = 0;  // 0 fermé, 1 chargement, 2 prêt, 3 rien / hors ligne
+            if (ImGui::Button(commState == 2 ? "Hide community themes" : "Community themes")) {
+                if (commState == 2) commState = 0;
+                else if (commState != 1) {
+                    commState = 1;
+                    std::thread([] {
+                        std::string body = plat::httpGet(std::string("https://raw.githubusercontent.com/") + kThemesRepo + "/main/themes.json?t=" + std::to_string(nowId()));
+                        std::vector<std::pair<MyTheme, std::string>> v;
+                        try {
+                            json j = json::parse(body);
+                            if (j.is_array()) for (auto& e : j) { MyTheme m; if (e.is_object() && themeFrom(e, m)) v.push_back({m, jstr(e, "author")}); }
+                        } catch (...) {}
+                        std::lock_guard lk(g_mx);
+                        community = std::move(v);
+                        commState = community.empty() ? 3 : 2;
+                        wake();
+                    }).detach();
+                }
+            }
+            ImGui::SameLine();
+            static char sname[48];
+            if (ImGui::Button("Share my theme...")) { sname[0] = 0; ImGui::OpenPopup("sharetheme"); }
+            if (ImGui::BeginPopup("sharetheme")) {
+                ImGui::TextUnformatted("Name of your theme");
+                ImGui::SetNextItemWidth(260 * S);
+                if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+                bool ok = ImGui::InputTextWithHint("##sn", "My theme", sname, sizeof sname, ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::TextDisabled("Opens GitHub with your theme ready: press \"Create\" (free account).\nIt appears in everyone's gallery a minute later.");
+                if ((ok || accentButton("Publish", {140 * S, 34 * S})) && sname[0]) {
+                    MyTheme m = currentTheme(sname);
+                    if (m.wall.rfind("wh:", 0) != 0 && m.wall.rfind("http", 0) != 0) m.wall.clear();  // une image de ton PC ne se partage pas
+                    std::string body = "```json\n" + themeJson(m).dump(2) + "\n```\n\nSent from Glass: this theme is added to the gallery automatically.";
+                    plat::openUrl(std::string("https://github.com/") + kThemesRepo + "/issues/new?title=" + urlEnc("Theme: " + m.name) + "&body=" + urlEnc(body));
+                    ImGui::CloseCurrentPopup();
+                }
                 ImGui::EndPopup();
             }
-        }
-        if (del >= 0) { pushUndo("Deleted the theme \"" + g_myThemes[del].name + "\"", [m = g_myThemes[del], del] { g_myThemes.insert(g_myThemes.begin() + std::min(del, (int)g_myThemes.size()), m); saveMyThemes(); }); g_myThemes.erase(g_myThemes.begin() + del); saveMyThemes(); }
-        ImGui::SetCursorPosX(x0);
-        static char tname[48];
-        if (ImGui::Button("Save as my theme...")) { tname[0] = 0; ImGui::OpenPopup("savetheme"); }
-        ImGui::SameLine();
-        if (ImGui::Button("Import a theme...")) g_pick = 6;
-        ImGui::SameLine();
-        if (ImGui::Button("Themes folder")) { std::error_code ec; fs::create_directories(themeDir(), ec); plat::openUrl(ustr(themeDir())); }
-        ImGui::TextDisabled("A theme = your colors, background, image, particles, glass and corners. .glasstheme files: share them, import other people's.");
-        label("Day and night themes");
-        if (ImGui::Checkbox("##dn", &g_set.dayNight)) {
-            changed = true;
-            g_set.themeSlot = -1;
-            if (g_set.dayNight) pushUndo("Day and night themes turned on", [m = currentTheme("")] { g_set.dayNight = false; applyTheme(m.t); g_set.wall = m.wall; saveSettings(); });
-        }
-        ImGui::SameLine(); ImGui::TextDisabled("(one theme for the day, another for the night)");
-        if (g_set.dayNight) {
-            auto choose = [&](const char* id, std::string& name, int& at) {
-                bool ch = false;
-                if (ImGui::BeginCombo(id, name.c_str())) {
-                    for (const Theme& t : kThemes) if (ImGui::Selectable(t.name, name == t.name)) { name = t.name; ch = true; }
-                    if (!g_myThemes.empty()) ImGui::SeparatorText("Your themes");
-                    ImGui::PushID("mine");
-                    for (auto& m : g_myThemes) if (ImGui::Selectable(m.name.c_str(), name == m.name)) { name = m.name; ch = true; }
+            if (commState == 1) { ImGui::SameLine(); ImGui::TextDisabled("Loading..."); }
+            if (commState == 3) { ImGui::SameLine(); ImGui::TextDisabled("No community themes yet (or offline)."); }
+            if (commState == 2) {
+                n = 0;
+                for (int i = 0; i < (int)community.size(); i++) {
+                    auto& [m, author] = community[i];
+                    ImGui::PushID(5000 + i);
+                    if (card(m.t, m.name.c_str())) {  // clic : installé dans tes thèmes et appliqué
+                        auto it = std::find_if(g_myThemes.begin(), g_myThemes.end(), [&](const MyTheme& x) { return x.name == m.name; });
+                        if (it != g_myThemes.end()) *it = m; else g_myThemes.push_back(m);
+                        saveMyThemes();
+                        applyTheme(m.t); g_set.wall = m.wall; changed = true;
+                        g_status = "Theme \"" + m.name + "\" installed";
+                    }
+                    ImGui::SetItemTooltip("by %s · click to install", author.empty() ? "someone" : author.c_str());
                     ImGui::PopID();
-                    ImGui::EndCombo();
                 }
-                ImGui::SameLine(); ImGui::TextUnformatted("from"); ImGui::SameLine();
-                ImGui::SetNextItemWidth(110 * S);
-                char b[16]; snprintf(b, sizeof b, "%02d:00", at);
-                ImGui::PushID(id);
-                if (ImGui::BeginCombo("##at", b)) {
-                    for (int h = 0; h < 24; h++) { snprintf(b, sizeof b, "%02d:00", h); if (ImGui::Selectable(b, h == at)) { at = h; ch = true; } }
-                    ImGui::EndCombo();
+                ImGui::SetCursorPosX(x0);
+                ImGui::Dummy({0, 4 * S});
+            }
+        }
+    }
+    if (page == "Appearance") {
+        section("Colors");
+        label("Accent color");
+        changed |= colorPick("acc", g_set.accent);
+        label("Color from cover");
+        changed |= ImGui::Checkbox("##aauto", &g_set.accentAuto);
+        label("Background tint");
+        changed |= colorPick("tint", g_set.tint);
+        label("Tint strength");
+        changed |= ImGui::SliderFloat("##tamt", &g_set.tintAmt, 0, 0.8f, "%.2f");
+        section("Glass effect");
+        label("Panel transparency");
+        changed |= ImGui::SliderFloat("##glass", &g_set.glass, 0, 0.35f, "%.2f");
+        label("Darken background");
+        changed |= ImGui::SliderFloat("##dim", &g_set.dim, 0, 0.9f, "%.2f");
+        label("Corner rounding");
+        changed |= ImGui::SliderFloat("##round", &g_set.rounding, 0, 30, "%.0f");
+        label("Neon glow");
+        changed |= ImGui::SliderFloat("##neon", &g_set.neon, 0, 1, g_set.neon > 0 ? "%.2f" : "none");
+        section("Text and lists");
+        label("Font");
+        if (ImGui::BeginCombo("##font", uiFont()->name)) {
+            for (auto& f : kUIFonts) if (ImGui::Selectable(f.name, g_set.font == f.id)) chooseFont(f.id);
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(); ImGui::TextDisabled("Aa Bb Cc 123 - Glass text");
+        label("Text size");
+        changed |= ImGui::SliderFloat("##ts", &g_set.textScale, 0.85f, 1.25f, "%.2f");
+        label("List density");
+        changed |= ImGui::Combo("##dens", &g_set.density, "Compact\0Normal\0Spacious\0");
+        label("Album column");
+        changed |= ImGui::Checkbox("##alb", &g_set.showAlbum);
+        section("Effects");
+        label("Animations");
+        changed |= ImGui::Checkbox("##anim", &g_set.animations);
+        hint("cover fades, lyrics scrolling");
+        label("Particles");
+        changed |= ImGui::Combo("##part", &g_set.particles, "None\0Sakura petals\0Snow\0Fireflies\0Halloween (embers, bats)\0AT Field (Evangelion)\0Geass sigil\0Chess (Code Geass)\0Getsuga Tensho (Bleach)\0Hell butterflies (Bleach)\0");
+        if (g_set.particles) { hint("~30 fps while Glass is visible"); }
+        label("Vinyl in full screen");
+        changed |= ImGui::Checkbox("##vin", &g_set.vinyl);
+        hint("the cover becomes a spinning record");
+        section("Logo");
+        label("Glass logo");
+        {  // logos dessinés pour Glass (assets/logos du dépôt GitHub) : clic = téléchargé une fois, puis appliqué
+            static const char* logos[] = {"onde", "vinyle", "casque", "son"};  // noms de fichiers
+            static const char* logoTips[] = {"Wave", "Vinyl", "Headphones", "Sound"};
+            float ls = 46 * S;
+            for (int i = 0; i < (int)std::size(logos); i++) {
+                if (i) ImGui::SameLine(0, 8 * S);
+                std::string url = std::string("https://raw.githubusercontent.com/") + kRepo + "/main/assets/logos/" + logos[i] + ".png";
+                fs::path file = g_dir / "logos" / (std::string(logos[i]) + ".png");
+                ImGui::PushID(i);
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                if (ImGui::InvisibleButton("##lg", {ls, ls})) {
+                    if (fileExists(file)) { g_set.logo = ustr(file); applyLogo(); changed = true; }
+                    else std::thread([url, file] {
+                        std::string png = plat::httpGet(url);
+                        std::error_code ec;
+                        fs::create_directories(file.parent_path(), ec);
+                        if (png.rfind("\x89PNG", 0) == 0) std::ofstream(file, std::ios::binary) << png;  // une vraie image, pas une page d'erreur
+                        std::lock_guard lk(g_mx);
+                        if (fileExists(file)) { g_set.logo = ustr(file); g_logoDirty = true; } else g_status = "Logo: download failed";
+                        wake();
+                    }).detach();
                 }
+                ImGui::SetItemTooltip("%s", logoTips[i]);
+                bool on = g_set.logo == ustr(file), hov = ImGui::IsItemHovered();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (ImTextureID t = tex(fileExists(file) ? ustr(file) : url, 96)) dl->AddImage(t, p, p + ImVec2{ls, ls});
+                else dl->AddRectFilled(p, p + ImVec2{ls, ls}, col(1, 1, 1, 0.06f), 10 * S);
+                if (on || hov) dl->AddRect(p - ImVec2{3 * S, 3 * S}, p + ImVec2{ls + 3 * S, ls + 3 * S}, on ? accU() : col(1, 1, 1, 0.5f), 12 * S, 0, (on ? 2.5f : 1.5f) * S);
                 ImGui::PopID();
-                if (ch) { g_set.themeSlot = -1; changed = true; }
-            };
-            label("Day"); choose("##dday", g_set.dayTheme, g_set.dayAt);
-            label("Night"); choose("##dnight", g_set.nightTheme, g_set.nightAt);
-        }
-        // galerie partagée : thèmes publiés par les utilisateurs (dépôt GitHub public, ajoutés automatiquement)
-        static const char* kThemesRepo = "lanaryy-hash/glass-themes";
-        static std::vector<std::pair<MyTheme, std::string>> community;  // thème, auteur
-        static int commState = 0;  // 0 fermé, 1 chargement, 2 prêt, 3 rien / hors ligne
-        if (ImGui::Button(commState == 2 ? "Hide community themes" : "Community themes")) {
-            if (commState == 2) commState = 0;
-            else if (commState != 1) {
-                commState = 1;
-                std::thread([] {
-                    std::string body = plat::httpGet(std::string("https://raw.githubusercontent.com/") + kThemesRepo + "/main/themes.json?t=" + std::to_string(nowId()));
-                    std::vector<std::pair<MyTheme, std::string>> v;
-                    try {
-                        json j = json::parse(body);
-                        if (j.is_array()) for (auto& e : j) { MyTheme m; if (e.is_object() && themeFrom(e, m)) v.push_back({m, jstr(e, "author")}); }
-                    } catch (...) {}
-                    std::lock_guard lk(g_mx);
-                    community = std::move(v);
-                    commState = community.empty() ? 3 : 2;
-                    wake();
-                }).detach();
             }
+            ImGui::SameLine(0, 14 * S);
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ls - ImGui::GetFrameHeight()) * 0.5f);
         }
-        ImGui::SameLine();
-        static char sname[48];
-        if (ImGui::Button("Share my theme...")) { sname[0] = 0; ImGui::OpenPopup("sharetheme"); }
-        if (ImGui::BeginPopup("sharetheme")) {
-            ImGui::TextUnformatted("Name of your theme");
-            ImGui::SetNextItemWidth(260 * S);
-            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            bool ok = ImGui::InputTextWithHint("##sn", "My theme", sname, sizeof sname, ImGuiInputTextFlags_EnterReturnsTrue);
-            ImGui::TextDisabled("Opens GitHub with your theme ready: press \"Create\" (free account).\nIt appears in everyone's gallery a minute later.");
-            if ((ok || accentButton("Publish", {140 * S, 34 * S})) && sname[0]) {
-                MyTheme m = currentTheme(sname);
-                if (m.wall.rfind("wh:", 0) != 0 && m.wall.rfind("http", 0) != 0) m.wall.clear();  // une image de ton PC ne se partage pas
-                std::string body = "```json\n" + themeJson(m).dump(2) + "\n```\n\nSent from Glass: this theme is added to the gallery automatically.";
-                plat::openUrl(std::string("https://github.com/") + kThemesRepo + "/issues/new?title=" + urlEnc("Theme: " + m.name) + "&body=" + urlEnc(body));
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
+        if (ImGui::Button("Choose an image...##logo")) g_pick = 4;
+        if (!g_set.logo.empty()) { ImGui::SameLine(); if (ImGui::Button("Original logo")) { g_set.logo.clear(); applyLogo(); changed = true; } }
+        hint("title bar, taskbar / Dock; square image recommended");
+    }
+    if (page == "Background") {
+        section("Background");
+        label("Background");
+        {  // les fonds ASCII (10 à 13) sont une seule catégorie ici, choisis dans la galerie dessous
+            int cur = g_set.bg >= 40 ? 11 : std::min(g_set.bg, 10), pick = cur;
+            if (ImGui::Combo("##bg", &pick, "Blurred cover\0Blurred wallpaper\0Solid (tint)\0Cover gradient (Apple Music)\0Neon\0Animated aurora\0Halloween night\0Evangelion\0Code Geass\0Bleach\0ASCII art\0Visualizer\0"))
+                if (pick != cur) { g_set.bg = pick == 11 ? 40 : pick; changed = true; }
         }
-        if (commState == 1) { ImGui::SameLine(); ImGui::TextDisabled("Loading..."); }
-        if (commState == 3) { ImGui::SameLine(); ImGui::TextDisabled("No community themes yet (or offline)."); }
-        if (commState == 2) {
-            n = 0;
-            for (int i = 0; i < (int)community.size(); i++) {
-                auto& [m, author] = community[i];
-                ImGui::PushID(5000 + i);
-                if (card(m.t, m.name.c_str())) {  // clic : installé dans tes thèmes et appliqué
-                    auto it = std::find_if(g_myThemes.begin(), g_myThemes.end(), [&](const MyTheme& x) { return x.name == m.name; });
-                    if (it != g_myThemes.end()) *it = m; else g_myThemes.push_back(m);
-                    saveMyThemes();
-                    applyTheme(m.t); g_set.wall = m.wall; changed = true;
-                    g_status = "Theme \"" + m.name + "\" installed";
+        if (g_set.bg == 5 || g_set.bg >= 10) hint("only moves when Glass is in the foreground");
+        if (g_set.bg >= 40) {  // visualiseur
+            label("Visualizer style");
+            int v = g_set.bg - 40;
+            if (ImGui::Combo("##viz", &v, "Circles\0Waves\0Particles\0")) { g_set.bg = 40 + v; changed = true; }
+            ImGui::SameLine(); ImGui::TextDisabled(
+#ifdef _WIN32
+                "(dances to what your PC plays)");
+#else
+                "(gentle motion)");
+#endif
+        }
+        if (g_set.bg >= 10 && g_set.bg <= 30) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
+            static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"},
+                                             {"Fire", "Rising flames"}, {"Ocean", "Moonlit waves"}, {"Tunnel", "Endless tunnel"}, {"Aurora", "Northern lights"}, {"Donut", "The spinning torus"},
+                                             {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"},
+                                             {"Galaxy", "Spiral of a billion stars"}, {"Lanterns", "Paper lanterns rising"}, {"Hyperspace", "Jump to light speed"}, {"Globe", "Spinning wireframe planet"},
+                                             {"Storm", "Lightning and heavy rain"}, {"Equalizer", "Bars dancing to the beat"}, {"Cover", "Your song's cover in ASCII"}};
+            static const struct { const char* title; std::vector<int> ids; } groups[] = {
+                {"Music", {20, 19}}, {"Space", {0, 14, 12, 1}}, {"Japanese", {9, 10, 15}}, {"Futuristic", {11, 16, 17, 6, 2}}, {"Nature", {18, 4, 5, 7}}, {"Special", {13, 8, 3}}};
+            float tw = 150 * S, th = 90 * S, gap = 12 * S;
+            for (auto& g : groups) {
+                ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", g.title); ImGui::SameLine(lw);
+                float x0 = ImGui::GetCursorPosX();
+                int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x - pad + gap) / (tw + gap)));
+                for (int n = 0; n < (int)g.ids.size(); n++) {
+                    int i = g.ids[n];
+                    if (n % perRow) ImGui::SameLine(0, gap); else if (n) ImGui::SetCursorPosX(x0);
+                    ImGui::PushID(1700 + i);
+                    ImGui::BeginGroup();
+                    ImVec2 p = ImGui::GetCursorScreenPos();
+                    if (ImGui::InvisibleButton("##a", {tw, th + 40 * S})) { g_set.bg = 10 + i; changed = true; }
+                    bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    dl->PushClipRect(p, p + ImVec2{tw, th}, true);
+                        if (ImGui::IsItemVisible()) asciiBg(dl, p, p + ImVec2{tw, th}, i, 5);  // pas celles qui ont défilé hors de la page
+                    dl->PopClipRect();
+                    dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
+                    if (on) {  // coche
+                        ImVec2 c = p + ImVec2{tw - 14 * S, 14 * S};
+                        dl->AddCircleFilled(c, 8 * S, col(1, 1, 1));
+                        ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
+                        dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
+                    }
+                    dl->PushClipRect(p, p + ImVec2{tw, th + 40 * S}, true);  // texte coupé au bord de la carte
+                    dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
+                    dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
+                    dl->PopClipRect();
+                    ImGui::EndGroup();
+                    ImGui::PopID();
                 }
-                ImGui::SetItemTooltip("by %s · click to install", author.empty() ? "someone" : author.c_str());
+            }
+            // réglages des fonds ASCII
+            label("Characters");
+            changed |= ImGui::Combo("##ach", &g_set.asciiChars, "ASCII\0Katakana\0Binary\0Blocks\0");
+            label("Color");
+            changed |= ImGui::Combo("##acol", &g_set.asciiColor, "Theme accent\0Effect colors\0White\0Custom\0Album colors\0");
+            if (g_set.asciiColor == 3) { ImGui::SameLine(); changed |= colorPick("acust", g_set.asciiCustom); }
+            label("Character size");
+            { int v = (int)lroundf(g_set.asciiSize * 100); if (ImGui::SliderInt("##asz", &v, 50, 200, "%d %%")) { g_set.asciiSize = v / 100.f; changed = true; } }
+            label("Speed");
+            { int v = (int)lroundf(g_set.asciiSpeed * 100); if (ImGui::SliderInt("##asp", &v, 0, 300, "%d %%")) { g_set.asciiSpeed = v / 100.f; changed = true; } }
+            label("React to the music");
+            changed |= ImGui::Checkbox("##arc", &g_set.asciiReact);
+            ImGui::SameLine();
+#ifdef _WIN32
+            ImGui::TextDisabled("(listens to what your PC plays: pulses on the bass, faster when it's loud)");
+#else
+            ImGui::TextDisabled("(Windows only)");
+#endif
+            label("Background intensity");
+            { int v = (int)lroundf(g_set.asciiAlpha * 100); if (ImGui::SliderInt("##aal", &v, 10, 100, "%d %%")) { g_set.asciiAlpha = v / 100.f; changed = true; } }
+        }
+        if (g_set.bg >= 7 && g_set.bg <= 9) {  // galerie : clic = ce fond
+            ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(g_set.bg == 9 ? "Bleach image" : g_set.bg == 8 ? "Code Geass image" : "Evangelion image"); ImGui::SameLine(lw);
+            float tw = 128 * S, th = 72 * S, x0 = ImGui::GetCursorPosX();
+            int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x - pad + 8 * S) / (tw + 8 * S)));
+            std::string sel = curWall();
+            const auto& walls = themeWalls();
+            for (int i = 0; i < (int)walls.size(); i++) {
+                if (i % perRow) ImGui::SameLine(0, 8 * S); else if (i) ImGui::SetCursorPosX(x0);
+                ImGui::PushID(i);
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                std::string w = "wh:" + walls[i];
+                if (ImGui::InvisibleButton("##w", {tw, th})) { g_set.wall = w; changed = true; }
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                if (ImTextureID tx = tex(evaThumb(walls[i]), 256)) dl->AddImageRounded(tx, p, p + ImVec2{tw, th}, {0, 0}, {1, 1}, IM_COL32_WHITE, 8 * S);
+                else dl->AddRectFilled(p, p + ImVec2{tw, th}, col(1, 1, 1, 0.06f), 8 * S);
+                bool on = w == sel;
+                if (on || ImGui::IsItemHovered()) dl->AddRect(p, p + ImVec2{tw, th}, on ? accU() : col(1, 1, 1, 0.6f), 8 * S, 0, (on ? 3 : 1.5f) * S);
                 ImGui::PopID();
             }
             ImGui::SetCursorPosX(x0);
-            ImGui::Dummy({0, 4 * S});
-        }
-        if (ImGui::BeginPopup("savetheme")) {
-            ImGui::TextUnformatted("Theme name");
-            ImGui::SetNextItemWidth(240 * S);
-            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            bool ok = ImGui::InputTextWithHint("##tn", "My theme", tname, sizeof tname, ImGuiInputTextFlags_EnterReturnsTrue);
-            if ((ok || ImGui::Button("Save")) && tname[0]) {
-                MyTheme m = currentTheme(tname);
-                auto it = std::find_if(g_myThemes.begin(), g_myThemes.end(), [&](const MyTheme& x) { return x.name == m.name; });
-                if (it != g_myThemes.end()) *it = m; else g_myThemes.push_back(m);  // même nom : remplacé
-                saveMyThemes();
-                g_status = "Theme \"" + m.name + "\" saved";
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::EndPopup();
+            if (ImGui::Button("Your image...##wall")) g_pick = 5;
+            if (sel.rfind("wh:", 0) != 0) { ImGui::SameLine(); ImGui::TextDisabled("%s", ustr(upath(sel).filename()).c_str()); }
         }
     }
-    section("Colors and glass");
-    label("Accent color");
-    changed |= colorPick("acc", g_set.accent);
-    label("Background tint");
-    changed |= colorPick("tint", g_set.tint);
-    label("Tint strength");
-    changed |= ImGui::SliderFloat("##tamt", &g_set.tintAmt, 0, 0.8f, "%.2f");
-    label("Background");
-    {  // les fonds ASCII (10 à 13) sont une seule catégorie ici, choisis dans la galerie dessous
-        int cur = g_set.bg >= 40 ? 11 : std::min(g_set.bg, 10), pick = cur;
-        if (ImGui::Combo("##bg", &pick, "Blurred cover\0Blurred wallpaper\0Solid (tint)\0Cover gradient (Apple Music)\0Neon\0Animated aurora\0Halloween night\0Evangelion\0Code Geass\0Bleach\0ASCII art\0Visualizer\0"))
-            if (pick != cur) { g_set.bg = pick == 11 ? 40 : pick; changed = true; }
-    }
-    if (g_set.bg == 5 || g_set.bg >= 10) { ImGui::SameLine(); ImGui::TextDisabled("(only moves when Glass is in the foreground)"); }
 #ifdef _WIN32
-    label("Stats on the desktop");
-    if (ImGui::Checkbox("##dstat", &g_set.deskStats)) { applyDesk(); changed = true; }
-    ImGui::SameLine(); ImGui::TextDisabled("(a card on your desktop: minutes listened today, top artist, streak)");
-    label("Lyrics on the desktop");
-    if (ImGui::Checkbox("##dlyr", &g_set.deskLyrics)) { applyDesk(); changed = true; }
-    ImGui::SameLine(); ImGui::TextDisabled("(the line being sung, big on your wallpaper, behind the icons; needs synced lyrics)");
-#endif
-    if (g_set.bg >= 40) {  // visualiseur
-        label("Visualizer style");
-        int v = g_set.bg - 40;
-        if (ImGui::Combo("##viz", &v, "Circles\0Waves\0Particles\0")) { g_set.bg = 40 + v; changed = true; }
-        ImGui::SameLine(); ImGui::TextDisabled(
-#ifdef _WIN32
-            "(dances to what your PC plays)");
-        label("Animated desktop wallpaper");
-        if (ImGui::Checkbox("##deskv", &g_set.deskBg)) { applyDesk(); changed = true; }
-#else
-            "(gentle motion)");
-#endif
-    }
-    if (g_set.bg >= 10 && g_set.bg <= 30) {  // galerie ASCII : aperçus animés, nom et description, coche sur celui choisi
-        static const char* names[][2] = {{"Saturn", "Ringed planet, galaxy, stars"}, {"Starfield", "Stars flying at you"}, {"Rain", "Falling characters"}, {"Plasma", "Waves of color"},
-                                         {"Fire", "Rising flames"}, {"Ocean", "Moonlit waves"}, {"Tunnel", "Endless tunnel"}, {"Aurora", "Northern lights"}, {"Donut", "The spinning torus"},
-                                         {"Fuji", "Red sun, sakura petals"}, {"Neo Tokyo", "Neon city in the rain"}, {"Synthwave", "Striped sun, endless grid"}, {"Black hole", "Swirling disk of light"}, {"DNA", "Spinning double helix"},
-                                         {"Galaxy", "Spiral of a billion stars"}, {"Lanterns", "Paper lanterns rising"}, {"Hyperspace", "Jump to light speed"}, {"Globe", "Spinning wireframe planet"},
-                                         {"Storm", "Lightning and heavy rain"}, {"Equalizer", "Bars dancing to the beat"}, {"Cover", "Your song's cover in ASCII"}};
-        static const struct { const char* title; std::vector<int> ids; } groups[] = {
-            {"Music", {20, 19}}, {"Space", {0, 14, 12, 1}}, {"Japanese", {9, 10, 15}}, {"Futuristic", {11, 16, 17, 6, 2}}, {"Nature", {18, 4, 5, 7}}, {"Special", {13, 8, 3}}};
-        float tw = 150 * S, th = 90 * S, gap = 12 * S;
-        for (auto& g : groups) {
-            ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", g.title); ImGui::SameLine(lw);
-            float x0 = ImGui::GetCursorPosX();
-            int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + gap) / (tw + gap)));
-            for (int n = 0; n < (int)g.ids.size(); n++) {
-                int i = g.ids[n];
-                if (n % perRow) ImGui::SameLine(0, gap); else if (n) ImGui::SetCursorPosX(x0);
-                ImGui::PushID(1700 + i);
-                ImGui::BeginGroup();
-                ImVec2 p = ImGui::GetCursorScreenPos();
-                if (ImGui::InvisibleButton("##a", {tw, th + 40 * S})) { g_set.bg = 10 + i; changed = true; }
-                bool on = g_set.bg == 10 + i, hov = ImGui::IsItemHovered();
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                dl->PushClipRect(p, p + ImVec2{tw, th}, true);
-                asciiBg(dl, p, p + ImVec2{tw, th}, i, 5);
-                dl->PopClipRect();
-                dl->AddRect(p, p + ImVec2{tw, th}, on ? col(1, 1, 1) : hov ? col(1, 1, 1, 0.6f) : col(1, 1, 1, 0.12f), 8 * S, 0, (on ? 2.5f : 1) * S);
-                if (on) {  // coche
-                    ImVec2 c = p + ImVec2{tw - 14 * S, 14 * S};
-                    dl->AddCircleFilled(c, 8 * S, col(1, 1, 1));
-                    ImVec2 ck[3] = {c + ImVec2{-4 * S, 0}, c + ImVec2{-1 * S, 3 * S}, c + ImVec2{4 * S, -3 * S}};
-                    dl->AddPolyline(ck, 3, col(0, 0, 0), 0, 1.8f * S);
-                }
-                dl->PushClipRect(p, p + ImVec2{tw, th + 40 * S}, true);  // texte coupé au bord de la carte
-                dl->AddText(p + ImVec2{2 * S, th + 6 * S}, col(1, 1, 1), names[i][0]);
-                dl->AddText(p + ImVec2{2 * S, th + 6 * S + ImGui::GetFontSize()}, col(1, 1, 1, 0.5f), names[i][1]);
-                dl->PopClipRect();
-                ImGui::EndGroup();
-                ImGui::PopID();
-            }
-        }
-        // réglages des fonds ASCII
-        label("Characters");
-        changed |= ImGui::Combo("##ach", &g_set.asciiChars, "ASCII\0Katakana\0Binary\0Blocks\0");
-        label("Color");
-        changed |= ImGui::Combo("##acol", &g_set.asciiColor, "Theme accent\0Effect colors\0White\0Custom\0Album colors\0");
-        if (g_set.asciiColor == 3) { ImGui::SameLine(); changed |= colorPick("acust", g_set.asciiCustom); }
-        label("Character size");
-        { int v = (int)lroundf(g_set.asciiSize * 100); if (ImGui::SliderInt("##asz", &v, 50, 200, "%d %%")) { g_set.asciiSize = v / 100.f; changed = true; } }
-        label("Speed");
-        { int v = (int)lroundf(g_set.asciiSpeed * 100); if (ImGui::SliderInt("##asp", &v, 0, 300, "%d %%")) { g_set.asciiSpeed = v / 100.f; changed = true; } }
-        label("React to the music");
-        changed |= ImGui::Checkbox("##arc", &g_set.asciiReact);
-        ImGui::SameLine();
-#ifdef _WIN32
-        ImGui::TextDisabled("(listens to what your PC plays: pulses on the bass, faster when it's loud)");
-#else
-        ImGui::TextDisabled("(Windows only)");
-#endif
-        label("Background intensity");
-        { int v = (int)lroundf(g_set.asciiAlpha * 100); if (ImGui::SliderInt("##aal", &v, 10, 100, "%d %%")) { g_set.asciiAlpha = v / 100.f; changed = true; } }
-#ifdef _WIN32
+    if (page == "Desktop & games") {
+        section("Desktop");
         label("Animated desktop wallpaper");
         if (ImGui::Checkbox("##desk", &g_set.deskBg)) { applyDesk(); changed = true; }
-        ImGui::SameLine(); ImGui::TextDisabled("(this background on your Windows desktop, behind the icons)");
+        hint("the background you chose in Background, behind the icons of your Windows desktop, across all your screens");
+        label("Stats on the desktop");
+        if (ImGui::Checkbox("##dstat", &g_set.deskStats)) { applyDesk(); changed = true; }
+        hint("a card with the minutes listened today, your top artist and your streak");
+        section("Lyrics on the desktop");
+        label("Show the lyrics");
+        if (ImGui::Checkbox("##dlyr", &g_set.deskLyrics)) { applyDesk(); changed = true; }
+        hint("the line being sung, big on your main screen; needs synced lyrics");
+        if (g_set.deskLyrics) {
+            label("Layout");
+            changed |= ImGui::Combo("##dlm", &g_set.deskLyrMode, "Line being sung\0Cover and all the lyrics\0");
+            if (g_set.deskLyrMode) hint("like the full-screen player: the big cover on the left, the lyrics on the right");
+            else {
+                label("Position");
+                changed |= ImGui::Combo("##dlp", &g_set.deskLyrPos, "Bottom\0Middle\0Top\0");
+            }
+            label("Size");
+            changed |= ImGui::SliderInt("##dls", &g_set.deskLyrSize, 60, 200, "%d %%");
+            label("Colors");
+            changed |= ImGui::Combo("##dlc", &g_set.deskLyrColor, "White\0Theme accent\0Album colors\0");
+            label("Animation");
+            changed |= ImGui::Combo("##dla", &g_set.deskLyrStyle, kLyrStyles);
+        }
+        section("Games");
+        label("Pause during games");
+        changed |= ImGui::Checkbox("##gp", &g_set.gamePause);
+        hint("the wallpaper and the desktop lyrics stop while a game or a video is in full screen");
+        label("Overlay");
+        changed |= ImGui::Combo("##ov", &g_set.overlay, "Off\0During full-screen games\0Always\0");
+        hint("the song and the line being sung over your game; the mouse goes through it");
+        if (g_set.overlay) {
+            label("Overlay position");
+            changed |= ImGui::Combo("##ovp", &g_set.ovPos, "Top left\0Top center\0Top right\0Bottom left\0Bottom center\0Bottom right\0");
+            label("Overlay size");
+            changed |= ImGui::SliderInt("##ovs", &g_set.ovSize, 70, 200, "%d %%");
+            label("");
+            ImGui::PushTextWrapPos(cardW - pad);
+            ImGui::TextDisabled("Shows over borderless / windowed full screen games, not over exclusive full screen. It can cost a few FPS.");
+            ImGui::PopTextWrapPos();
+        }
+    }
 #endif
-    }
-    if (g_set.bg >= 7 && g_set.bg <= 9) {  // galerie : clic = ce fond
-        ImGui::AlignTextToFramePadding(); ImGui::TextUnformatted(g_set.bg == 9 ? "Bleach image" : g_set.bg == 8 ? "Code Geass image" : "Evangelion image"); ImGui::SameLine(lw);
-        float tw = 128 * S, th = 72 * S, x0 = ImGui::GetCursorPosX();
-        int perRow = std::max(1, (int)((ImGui::GetContentRegionAvail().x + 8 * S) / (tw + 8 * S)));
-        std::string sel = curWall();
-        const auto& walls = themeWalls();
-        for (int i = 0; i < (int)walls.size(); i++) {
-            if (i % perRow) ImGui::SameLine(0, 8 * S); else if (i) ImGui::SetCursorPosX(x0);
-            ImGui::PushID(i);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            std::string w = "wh:" + walls[i];
-            if (ImGui::InvisibleButton("##w", {tw, th})) { g_set.wall = w; changed = true; }
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            if (ImTextureID tx = tex(evaThumb(walls[i]), 256)) dl->AddImageRounded(tx, p, p + ImVec2{tw, th}, {0, 0}, {1, 1}, IM_COL32_WHITE, 8 * S);
-            else dl->AddRectFilled(p, p + ImVec2{tw, th}, col(1, 1, 1, 0.06f), 8 * S);
-            bool on = w == sel;
-            if (on || ImGui::IsItemHovered()) dl->AddRect(p, p + ImVec2{tw, th}, on ? accU() : col(1, 1, 1, 0.6f), 8 * S, 0, (on ? 3 : 1.5f) * S);
-            ImGui::PopID();
+    if (page == "Lyrics") {
+        section("Lyrics");
+        label("Lyrics size");
+        changed |= ImGui::SliderInt("##ly", &g_set.lyricsSize, 18, 48);
+        label("Centered lyrics");
+        changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
+        label("Sung line animation");
+        changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, kLyrStyles);
+        label("Translate lyrics");
+        {
+            static const char* codes[] = {"", "en", "fr", "es", "de", "it", "pt", "ja", "ko", "zh-CN", "ar", "ru", "tr"};
+            int cur = 0;
+            for (int i = 0; i < 13; i++) if (g_set.lyricsTr == codes[i]) cur = i;
+            if (ImGui::Combo("##ltr", &cur, "Off\0English\0French\0Spanish\0German\0Italian\0Portuguese\0Japanese\0Korean\0Chinese\0Arabic\0Russian\0Turkish\0")) { g_set.lyricsTr = codes[cur]; changed = true; }
+            hint("under each line, by Google Translate; songs already in that language stay as they are");
         }
-        ImGui::SetCursorPosX(x0);
-        if (ImGui::Button("Your image...##wall")) g_pick = 5;
-        if (sel.rfind("wh:", 0) != 0) { ImGui::SameLine(); ImGui::TextDisabled("%s", ustr(upath(sel).filename()).c_str()); }
+        section("Lyrics AI");
+        label("Sync lyrics to the audio (AI)");
+        changed |= ImGui::Checkbox("##alg", &g_set.alignLyrics);
+        hint("AI listens to each song once when you open its lyrics");
+        label("Write missing lyrics (AI)");
+        changed |= ImGui::Checkbox("##alyr", &g_set.autoLyrics);
+        hint("only when you open lyrics for a song that has none");
     }
-    label("Particles");
-    changed |= ImGui::Combo("##part", &g_set.particles, "None\0Sakura petals\0Snow\0Fireflies\0Halloween (embers, bats)\0AT Field (Evangelion)\0Geass sigil\0Chess (Code Geass)\0Getsuga Tensho (Bleach)\0Hell butterflies (Bleach)\0");
-    if (g_set.particles) { ImGui::SameLine(); ImGui::TextDisabled("(~30 fps while Glass is visible)"); }
-    label("Neon glow");
-    changed |= ImGui::SliderFloat("##neon", &g_set.neon, 0, 1, g_set.neon > 0 ? "%.2f" : "none");
-    label("Glass logo");
-    {  // logos dessinés pour Glass (assets/logos du dépôt GitHub) : clic = téléchargé une fois, puis appliqué
-        static const char* logos[] = {"onde", "vinyle", "casque", "son"};  // noms de fichiers
-        static const char* logoTips[] = {"Wave", "Vinyl", "Headphones", "Sound"};
-        float ls = 46 * S;
-        for (int i = 0; i < (int)std::size(logos); i++) {
-            if (i) ImGui::SameLine(0, 8 * S);
-            std::string url = std::string("https://raw.githubusercontent.com/") + kRepo + "/main/assets/logos/" + logos[i] + ".png";
-            fs::path file = g_dir / "logos" / (std::string(logos[i]) + ".png");
-            ImGui::PushID(i);
-            ImVec2 p = ImGui::GetCursorScreenPos();
-            if (ImGui::InvisibleButton("##lg", {ls, ls})) {
-                if (fileExists(file)) { g_set.logo = ustr(file); applyLogo(); changed = true; }
-                else std::thread([url, file] {
-                    std::string png = plat::httpGet(url);
-                    std::error_code ec;
-                    fs::create_directories(file.parent_path(), ec);
-                    if (png.rfind("\x89PNG", 0) == 0) std::ofstream(file, std::ios::binary) << png;  // une vraie image, pas une page d'erreur
-                    std::lock_guard lk(g_mx);
-                    if (fileExists(file)) { g_set.logo = ustr(file); g_logoDirty = true; } else g_status = "Logo: download failed";
-                    wake();
-                }).detach();
-            }
-            ImGui::SetItemTooltip("%s", logoTips[i]);
-            bool on = g_set.logo == ustr(file), hov = ImGui::IsItemHovered();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            if (ImTextureID t = tex(fileExists(file) ? ustr(file) : url, 96)) dl->AddImage(t, p, p + ImVec2{ls, ls});
-            else dl->AddRectFilled(p, p + ImVec2{ls, ls}, col(1, 1, 1, 0.06f), 10 * S);
-            if (on || hov) dl->AddRect(p - ImVec2{3 * S, 3 * S}, p + ImVec2{ls + 3 * S, ls + 3 * S}, on ? accU() : col(1, 1, 1, 0.5f), 12 * S, 0, (on ? 2.5f : 1.5f) * S);
-            ImGui::PopID();
-        }
-        ImGui::SameLine(0, 14 * S);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (ls - ImGui::GetFrameHeight()) * 0.5f);
-    }
-    if (ImGui::Button("Choose an image...##logo")) g_pick = 4;
-    if (!g_set.logo.empty()) { ImGui::SameLine(); if (ImGui::Button("Original logo")) { g_set.logo.clear(); applyLogo(); changed = true; } }
-    ImGui::SameLine(); ImGui::TextDisabled("(title bar, taskbar / Dock; square image recommended)");
-    label("Color from cover");
-    changed |= ImGui::Checkbox("##aauto", &g_set.accentAuto);
-    label("Panel transparency");
-    changed |= ImGui::SliderFloat("##glass", &g_set.glass, 0, 0.35f, "%.2f");
-    label("Darken background");
-    changed |= ImGui::SliderFloat("##dim", &g_set.dim, 0, 0.9f, "%.2f");
-    label("Corner rounding");
-    changed |= ImGui::SliderFloat("##round", &g_set.rounding, 0, 30, "%.0f");
-
-    section("Display");
-    label("Font");
-    if (ImGui::BeginCombo("##font", uiFont()->name)) {
-        for (auto& f : kUIFonts) if (ImGui::Selectable(f.name, g_set.font == f.id)) chooseFont(f.id);
-        ImGui::EndCombo();
-    }
-    ImGui::SameLine(); ImGui::TextDisabled("Aa Bb Cc 123 - Glass text");
-    label("Text size");
-    changed |= ImGui::SliderFloat("##ts", &g_set.textScale, 0.85f, 1.25f, "%.2f");
-    label("List density");
-    changed |= ImGui::Combo("##dens", &g_set.density, "Compact\0Normal\0Spacious\0");
-    label("Album column");
-    changed |= ImGui::Checkbox("##alb", &g_set.showAlbum);
-    label("Animations");
-    changed |= ImGui::Checkbox("##anim", &g_set.animations);
-    ImGui::SameLine(); ImGui::TextDisabled("(cover fades, lyrics scrolling)");
-    label("Vinyl in full screen");
-    changed |= ImGui::Checkbox("##vin", &g_set.vinyl);
-    ImGui::SameLine(); ImGui::TextDisabled("(the cover becomes a spinning record)");
-    label("Lyrics size");
-    changed |= ImGui::SliderInt("##ly", &g_set.lyricsSize, 18, 48);
-    label("Centered lyrics");
-    changed |= ImGui::Checkbox("##lyc", &g_set.lyricsCenter);
-    label("Sung line animation");
-    changed |= ImGui::Combo("##lys", &g_set.lyricsStyle, "Classic (karaoke fill)\0Typewriter\0Wave\0Glitch\0Neon\0Rise\0");
-    label("Translate lyrics");
-    {
-        static const char* codes[] = {"", "en", "fr", "es", "de", "it", "pt", "ja", "ko", "zh-CN", "ar", "ru", "tr"};
-        int cur = 0;
-        for (int i = 0; i < 13; i++) if (g_set.lyricsTr == codes[i]) cur = i;
-        if (ImGui::Combo("##ltr", &cur, "Off\0English\0French\0Spanish\0German\0Italian\0Portuguese\0Japanese\0Korean\0Chinese\0Arabic\0Russian\0Turkish\0")) { g_set.lyricsTr = codes[cur]; changed = true; }
-        ImGui::SameLine(); ImGui::TextDisabled("(under each line, by Google Translate; songs already in that language stay as they are)");
-    }
-    label("Sync lyrics to the audio (AI)");
-    changed |= ImGui::Checkbox("##alg", &g_set.alignLyrics);
-    ImGui::SameLine(); ImGui::TextDisabled("(AI listens to each song once when you open its lyrics)");
-    label("Write missing lyrics (AI)");
-    changed |= ImGui::Checkbox("##alyr", &g_set.autoLyrics);
-    ImGui::SameLine(); ImGui::TextDisabled("(only when you open lyrics for a song that has none)");
-
-    section("Playback");
-    label("Audio for Spotify / Apple Music songs");
-    changed |= ImGui::Combo("##src", &g_set.source, "Auto (official, else YouTube)\0Official only\0YouTube only\0");
-    if (g_set.source != 2) {
-        ImGui::SameLine();
-        if (!g_webOk) {
-            bool known = g_spKnown && g_spReady;
-            if (ImGui::Button("Connect Spotify")) {
-                if (known) { send({{"cmd", "webauth"}, {"client_id", ""}}); g_status = "Approve the sign-in in the page that opens..."; }
-                else ImGui::OpenPopup("websetup");
-            }
-            if (known) { ImGui::SameLine(); if (ImGui::SmallButton("Other Client ID...")) ImGui::OpenPopup("websetup"); }
-        }
-        else {
-            ImGui::TextDisabled(g_sdkReady ? "player ready" : "starting player...");
-            if (!g_spEdit) ImGui::SameLine();
-            if (!g_spEdit && ImGui::SmallButton("Allow changes")) {  // anciennes connexions : sans le droit de modifier tes playlists et tes likes
-                send({{"cmd", "webauth"}, {"client_id", ""}});
-                g_status = "Approve the sign-in in the page that opens...";
-            }
-            if (!g_spEdit) ImGui::SetItemTooltip("Reconnect Spotify so you can edit your playlists and Liked Songs from Glass");
-        }
-        webSetup();
-    }
-    if (g_webOk && !g_spFree) {
-        label("Use the Spotify web player");
-        changed |= ImGui::Checkbox("##spweb", &g_set.spWeb);
-        ImGui::SameLine(); ImGui::TextDisabled("(the way Spotify Free plays; for testing)");
-    }
-    if (spWebMode()) {  // Spotify Free : le vrai son passe par le lecteur web de Spotify (connexion une fois)
-        label("Spotify Free player");
-        if (g_swAuth) ImGui::TextUnformatted("Connected");
-        else if (ImGui::Button("Sign in to Spotify (once)")) { g_swLogin = true; if (g_swStarted) plat::webShow(3, true); }
-        if (g_swAuth) { ImGui::SameLine(); if (ImGui::Button("Show the Spotify page")) { g_swLogin = true; plat::webShow(3, true); } }
-    }
-    label("");
-    ImGui::TextDisabled(spWebMode() ? (g_swAuth ? "Spotify Free: real Spotify sound through the Spotify web player, hidden (Spotify's ads play)."
-                                             : "Spotify Free: sign in once for the real Spotify sound; until then the sound comes from YouTube.")
-                      : g_set.source == 2 ? "Lighter, but sometimes a different version of the song."
-                                          : "Real version (Premium). Built-in player: ~100-150 MB more RAM.");
-    label("Preloaded songs (YouTube)");
-    {
-        static const int counts[] = {0, 1, 2, 3, 5, 10, 20};
-        int sel = (int)(std::find(std::begin(counts), std::end(counts), g_set.prefetch) - std::begin(counts));
-        if (ImGui::Combo("##pre", &sel, "None\0" "1 song\0" "2 songs\0" "3 songs\0" "5 songs\0" "10 songs\0" "20 songs\0")) { g_set.prefetch = counts[sel]; changed = true; }
-    }
-    ImGui::SameLine(); ImGui::TextDisabled("(in case the connection drops)");
-    label("Offline");
-    if (g_dlRunning) {
-        ImGui::Text("%d / %d songs", g_dlDone, g_dlTotal);
-        ImGui::SameLine();
-        if (ImGui::Button("Stop")) { g_dl.clear(); g_dlTotal = g_dlDone; }
-    } else ImGui::TextDisabled("Right-click a playlist > Download for offline listening");
-    label("Speed (files / YouTube)");
-    if (ImGui::SliderFloat("##spd", &g_set.speed, 0.5f, 2.0f, "x%.2f")) { plat::audioRate(g_set.speed); changed = true; }
-    label("Crossfade");
-    changed |= ImGui::SliderInt("##fade", &g_set.fade, 0, 12, g_set.fade ? "%d s" : "none");
-    ImGui::SameLine(); ImGui::TextDisabled("(files, SoundCloud, YouTube; not the official player)");
-    label("Discord status");
-    changed |= ImGui::Checkbox("##dc", &g_set.discord);
-    ImGui::SameLine(); ImGui::TextDisabled("(\"Listening to Glass\" on your profile)");
-    if (g_set.discord) {
-        label("Glass instead of Spotify");
-        changed |= ImGui::Checkbox("##dcs", &g_set.discordSp);
-        ImGui::SameLine(); ImGui::TextDisabled("(then in Discord > Settings > Connected apps > Spotify, turn off \"Display Spotify as your status\")");
-        label("Lyrics on Discord");
-        changed |= ImGui::Checkbox("##dcl", &g_set.discordLyrics);
-        ImGui::SameLine(); ImGui::TextDisabled("(the line being sung and the next one; Discord only allows a change every 5 seconds or so)");
-        label("\"Get Glass\" button");
-        changed |= ImGui::Checkbox("##dcb", &g_set.discordBtn);
-        ImGui::SameLine(); ImGui::TextDisabled("(on your status, for the others: opens the Glass page)");
-    }
-    label("Radio at end of list");
-    changed |= ImGui::Checkbox("##radio", &g_set.radio);
-    ImGui::SameLine(); ImGui::TextDisabled("(songs similar to the last artist; otherwise the list starts over)");
-    label("Stop at end of list");
-    changed |= ImGui::Checkbox("##sae", &g_set.stopAtEnd);
-    label("Listen together");
-    {
-        static char code[16];
-        if (g_partyRole == 0) {
-            if (ImGui::Button("Start a session")) {
-                std::string c;
-                std::mt19937 rng{std::random_device{}()};
-                for (int i = 0; i < 6; i++) c += "abcdefghjkmnpqrstuvwxyz23456789"[rng() % 31];
-                partyStart(true, c);
-            }
-            ImGui::SameLine(); ImGui::SetNextItemWidth(110 * S);
-            ImGui::InputTextWithHint("##pc", "code", code, sizeof code, ImGuiInputTextFlags_CharsNoBlank);
-            ImGui::SameLine();
-            if (ImGui::Button("Join") && strlen(code) >= 4) { std::string c = code; for (char& ch : c) ch = (char)tolower((unsigned char)ch); partyStart(false, c); }
-        } else {
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text(g_partyRole == 1 ? "Hosting, code %s" : "Listening with code %s", g_partyCode.c_str());
-            if (g_partyRole == 1) { ImGui::SameLine(); if (ImGui::SmallButton("Copy code")) ImGui::SetClipboardText(g_partyCode.c_str()); }
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Leave")) { g_partyGen++; g_partyRole = 0; g_status = "Left the session"; }
-        }
+    if (page == "Sound") {
+        section("Where the sound comes from");
+        label("Spotify / Apple Music songs");
+        changed |= ImGui::Combo("##src", &g_set.source, "Auto (official, else YouTube)\0Official only\0YouTube only\0");
         label("");
-        ImGui::TextDisabled("(a friend enters your code in their Glass: same song at the same moment; goes through ntfy.sh, a free public relay)");
-    }
-    label("Keyboard media keys");
-    if (ImGui::Checkbox("##mk", &g_set.mediaKeys)) { plat::setMediaKeys(g_set.mediaKeys); changed = true; }
-#ifdef _WIN32
-    {  // raccourcis globaux : marchent même quand Glass est derrière
-        static int cap = -1;
-        for (int i = 0; i < 5; i++) {
-            label(kHkNames[i]);
-            ImGui::PushID(800 + i);
-            std::string txt = cap == i ? "Press the keys... (Esc: none)" : hkText(g_set.hk[i * 2], g_set.hk[i * 2 + 1]);
-            if (ImGui::Button(txt.c_str(), {240 * S, 0})) cap = cap == i ? -1 : i;
-            ImGui::PopID();
-            if (i == 0) { ImGui::SameLine(); ImGui::TextDisabled("(global shortcuts: work even when Glass is in the background)"); }
-            if (cap != i) continue;
-            ImGuiIO& io = ImGui::GetIO();
-            for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; k++) {
-                if ((k >= ImGuiKey_LeftCtrl && k <= ImGuiKey_RightSuper) || !ImGui::IsKeyPressed((ImGuiKey)k, false)) continue;
-                if (k == ImGuiKey_Escape) g_set.hk[i * 2] = g_set.hk[i * 2 + 1] = 0;
-                else { g_set.hk[i * 2] = (io.KeyCtrl ? 1 : 0) | (io.KeyShift ? 2 : 0) | (io.KeyAlt ? 4 : 0) | (io.KeySuper ? 8 : 0); g_set.hk[i * 2 + 1] = k; }
-                cap = -1; changed = true; applyHotkeys();
-                break;
+        ImGui::TextDisabled(spWebMode() ? (g_swAuth ? "Spotify Free: real Spotify sound through the Spotify web player, hidden (Spotify's ads play)."
+                                                 : "Spotify Free: sign in once for the real Spotify sound; until then the sound comes from YouTube.")
+                          : g_set.source == 2 ? "Lighter, but sometimes a different version of the song."
+                                              : "Real version (Premium). Built-in player: ~100-150 MB more RAM.");
+        label("Preloaded songs (YouTube)");
+        {
+            static const int counts[] = {0, 1, 2, 3, 5, 10, 20};
+            int sel = (int)(std::find(std::begin(counts), std::end(counts), g_set.prefetch) - std::begin(counts));
+            if (ImGui::Combo("##pre", &sel, "None\0" "1 song\0" "2 songs\0" "3 songs\0" "5 songs\0" "10 songs\0" "20 songs\0")) { g_set.prefetch = counts[sel]; changed = true; }
+        }
+        hint("in case the connection drops");
+        label("Offline");
+        if (g_dlRunning) {
+            ImGui::Text("%d / %d songs", g_dlDone, g_dlTotal);
+            ImGui::SameLine();
+            if (ImGui::Button("Stop")) { g_dl.clear(); g_dlTotal = g_dlDone; }
+        } else ImGui::TextDisabled("Right-click a playlist > Download for offline listening");
+        label("YouTube audio cache");
+        ImGui::Text("%.0f MB", cacheBytes / 1048576.0);
+        ImGui::SameLine();
+        if (ImGui::Button("Clear cache")) {
+            std::error_code ec;
+            for (auto& e : fs::directory_iterator((g_dir / "cache"), ec)) fs::remove(e.path(), ec);  // le titre en cours reste (fichier ouvert)
+            cacheT = 0;
+        }
+        section("Playback");
+        label("Speed (files / YouTube)");
+        if (ImGui::SliderFloat("##spd", &g_set.speed, 0.5f, 2.0f, "x%.2f")) { plat::audioRate(g_set.speed); changed = true; }
+        label("Crossfade");
+        changed |= ImGui::SliderInt("##fade", &g_set.fade, 0, 12, g_set.fade ? "%d s" : "none");
+        hint("files, SoundCloud, YouTube; not the official player");
+        label("Radio at end of list");
+        changed |= ImGui::Checkbox("##radio", &g_set.radio);
+        hint("songs similar to the last artist; otherwise the list starts over");
+        label("Stop at end of list");
+        changed |= ImGui::Checkbox("##sae", &g_set.stopAtEnd);
+        section("Equalizer");
+        {
+            static const struct { const char* name; float g[10]; } kEqPresets[] = {
+                {"Flat", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},           {"Bass boost", {6, 5, 4, 2, 0, 0, 0, 0, 0, 0}},
+                {"Bass reducer", {-6, -5, -4, -2, 0, 0, 0, 0, 0, 0}}, {"Treble boost", {0, 0, 0, 0, 0, 1, 2, 4, 5, 6}},
+                {"Vocal", {-2, -2, -1, 1, 3, 4, 3, 1, 0, -1}},       {"Electronic", {4, 3, 1, 0, -1, 1, 0, 1, 3, 4}},
+                {"Hip-hop", {5, 4, 1, 2, -1, -1, 1, -1, 2, 3}},      {"Rock", {4, 3, 2, 0, -1, -1, 1, 2, 3, 4}},
+                {"Acoustic", {3, 3, 2, 1, 1, 1, 2, 2, 2, 1}},        {"Loudness", {5, 3, 0, 0, -1, 0, -1, 0, 3, 5}},
+            };
+            static const char* kBand[10] = {"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
+            bool eqChanged = false;
+            label("Equalizer");
+            eqChanged |= ImGui::Checkbox("##eqon", &g_set.eqOn);
+            ImGui::SameLine(); ImGui::TextDisabled(kWebEq[0] ? "(every source, official Spotify and Apple Music included)" : "(YouTube, SoundCloud, your files; not the official Spotify / Apple players)");
+            label("Preset");
+            int pi = g_set.eqPreset;
+            if (ImGui::BeginCombo("##eqpre", pi >= 0 && pi < (int)std::size(kEqPresets) ? kEqPresets[pi].name : "Custom")) {
+                for (int i = 0; i < (int)std::size(kEqPresets); i++)
+                    if (ImGui::Selectable(kEqPresets[i].name, pi == i)) { g_set.eqPreset = i; std::copy(kEqPresets[i].g, kEqPresets[i].g + 10, g_set.eq); g_set.eqOn = true; eqChanged = true; }
+                ImGui::EndCombo();
             }
-        }
-    }
-#endif
-    label("YouTube audio cache");
-    ImGui::Text("%.0f Mo", cacheBytes / 1048576.0);
-    ImGui::SameLine();
-    if (ImGui::Button("Clear cache")) {
-        std::error_code ec;
-        for (auto& e : fs::directory_iterator((g_dir / "cache"), ec)) fs::remove(e.path(), ec);  // le titre en cours reste (fichier ouvert)
-        cacheT = 0;
-    }
-
-    section("Equalizer");
-    {
-        static const struct { const char* name; float g[10]; } kEqPresets[] = {
-            {"Flat", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},           {"Bass boost", {6, 5, 4, 2, 0, 0, 0, 0, 0, 0}},
-            {"Bass reducer", {-6, -5, -4, -2, 0, 0, 0, 0, 0, 0}}, {"Treble boost", {0, 0, 0, 0, 0, 1, 2, 4, 5, 6}},
-            {"Vocal", {-2, -2, -1, 1, 3, 4, 3, 1, 0, -1}},       {"Electronic", {4, 3, 1, 0, -1, 1, 0, 1, 3, 4}},
-            {"Hip-hop", {5, 4, 1, 2, -1, -1, 1, -1, 2, 3}},      {"Rock", {4, 3, 2, 0, -1, -1, 1, 2, 3, 4}},
-            {"Acoustic", {3, 3, 2, 1, 1, 1, 2, 2, 2, 1}},        {"Loudness", {5, 3, 0, 0, -1, 0, -1, 0, 3, 5}},
-        };
-        static const char* kBand[10] = {"31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"};
-        bool eqChanged = false;
-        label("Equalizer");
-        eqChanged |= ImGui::Checkbox("##eqon", &g_set.eqOn);
-        ImGui::SameLine(); ImGui::TextDisabled(kWebEq[0] ? "(every source, official Spotify and Apple Music included)" : "(YouTube, SoundCloud, your files; not the official Spotify / Apple players)");
-        label("Preset");
-        int pi = g_set.eqPreset;
-        if (ImGui::BeginCombo("##eqpre", pi >= 0 && pi < (int)std::size(kEqPresets) ? kEqPresets[pi].name : "Custom")) {
-            for (int i = 0; i < (int)std::size(kEqPresets); i++)
-                if (ImGui::Selectable(kEqPresets[i].name, pi == i)) { g_set.eqPreset = i; std::copy(kEqPresets[i].g, kEqPresets[i].g + 10, g_set.eq); g_set.eqOn = true; eqChanged = true; }
-            ImGui::EndCombo();
-        }
-        // 10 curseurs verticaux, fréquence dessous
-        ImGui::SetCursorPosX(lw);
-        float sw = 34 * S, sh = 150 * S;
-        ImGui::BeginDisabled(!g_set.eqOn);
-        for (int i = 0; i < 10; i++) {
-            if (i) ImGui::SameLine(0, 10 * S);
+            // 10 curseurs verticaux, fréquence dessous
+            ImGui::SetCursorPosX(std::max(pad, std::min(lw, cardW - 540 * S)));  // fenêtre étroite : les curseurs partent plus à gauche
+            float sw = 34 * S, sh = 150 * S;
+            ImGui::BeginDisabled(!g_set.eqOn);
+            for (int i = 0; i < 10; i++) {
+                if (i) ImGui::SameLine(0, 10 * S);
+                ImGui::BeginGroup();
+                ImGui::PushID(i);
+                if (ImGui::VSliderFloat("##b", {sw, sh}, &g_set.eq[i], -12, 12, "")) { g_set.eqPreset = -1; eqChanged = true; }
+                if (ImGui::IsItemActive() || ImGui::IsItemHovered()) ImGui::SetTooltip("%s Hz: %+.1f dB", kBand[i], g_set.eq[i]);
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { g_set.eq[i] = 0; g_set.eqPreset = -1; eqChanged = true; }  // double-clic : 0 dB
+                float tw = ImGui::CalcTextSize(kBand[i]).x;
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (sw - tw) / 2);
+                ImGui::TextDisabled("%s", kBand[i]);
+                ImGui::PopID();
+                ImGui::EndGroup();
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine(0, 18 * S);
             ImGui::BeginGroup();
-            ImGui::PushID(i);
-            if (ImGui::VSliderFloat("##b", {sw, sh}, &g_set.eq[i], -12, 12, "")) { g_set.eqPreset = -1; eqChanged = true; }
-            if (ImGui::IsItemActive() || ImGui::IsItemHovered()) ImGui::SetTooltip("%s Hz: %+.1f dB", kBand[i], g_set.eq[i]);
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) { g_set.eq[i] = 0; g_set.eqPreset = -1; eqChanged = true; }  // double-clic : 0 dB
-            float tw = ImGui::CalcTextSize(kBand[i]).x;
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (sw - tw) / 2);
-            ImGui::TextDisabled("%s", kBand[i]);
-            ImGui::PopID();
+            ImGui::TextDisabled("+12 dB");
+            ImGui::Dummy({0, sh - 2 * ImGui::GetTextLineHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y});
+            ImGui::TextDisabled("-12 dB");
             ImGui::EndGroup();
+            label("");
+            ImGui::TextDisabled("Double-click a slider: back to 0. Boosting lowers the overall volume a bit, so it never distorts.");
+            if (eqChanged) { plat::setEq(g_set.eq, g_set.eqOn); webEq(); changed = true; }
         }
-        ImGui::EndDisabled();
-        ImGui::SameLine(0, 18 * S);
-        ImGui::BeginGroup();
-        ImGui::TextDisabled("+12 dB");
-        ImGui::Dummy({0, sh - 2 * ImGui::GetTextLineHeightWithSpacing() - ImGui::GetStyle().ItemSpacing.y});
-        ImGui::TextDisabled("-12 dB");
-        ImGui::EndGroup();
-        label("");
-        ImGui::TextDisabled("Double-click a slider: back to 0. Boosting lowers the overall volume a bit, so it never distorts.");
-        if (eqChanged) { plat::setEq(g_set.eq, g_set.eqOn); webEq(); changed = true; }
     }
-
-    section("Window and system");
-    label("Always on top");
-    if (ImGui::Checkbox("##top", &g_set.topmost)) { setTopmost(); changed = true; }
-    label("Notification on song change");
-    changed |= ImGui::Checkbox("##ntf", &g_set.notify);
-    ImGui::SameLine(); ImGui::TextDisabled("(only when Glass isn't the window in front)");
-    label("Notification on new releases");
-    changed |= ImGui::Checkbox("##ntr", &g_set.notifyRel);
-    ImGui::SameLine(); ImGui::TextDisabled("(when one of your artists releases something)");
+    if (page == "Accounts") {
+        section("Spotify");
+        label(g_spReady ? "Library: connected" : "Library: not connected");
+        if (ImGui::Button(g_spReady ? "Log out" : "Log in")) logout();
+        if (g_set.source != 2) {
+            label("Official player");
+            if (!g_webOk) {
+                bool known = g_spKnown && g_spReady;
+                if (ImGui::Button("Connect Spotify")) {
+                    if (known) { send({{"cmd", "webauth"}, {"client_id", ""}}); g_status = "Approve the sign-in in the page that opens..."; }
+                    else ImGui::OpenPopup("websetup");
+                }
+                if (known) { ImGui::SameLine(); if (ImGui::SmallButton("Other Client ID...")) ImGui::OpenPopup("websetup"); }
+            }
+            else {
+                ImGui::TextDisabled(g_sdkReady ? "player ready" : "starting player...");
+                if (!g_spEdit) ImGui::SameLine();
+                if (!g_spEdit && ImGui::SmallButton("Allow changes")) {  // anciennes connexions : sans le droit de modifier tes playlists et tes likes
+                    send({{"cmd", "webauth"}, {"client_id", ""}});
+                    g_status = "Approve the sign-in in the page that opens...";
+                }
+                if (!g_spEdit) ImGui::SetItemTooltip("Reconnect Spotify so you can edit your playlists and Liked Songs from Glass");
+            }
+            webSetup();
+        }
+        if (g_webOk && !g_spFree) {
+            label("Use the Spotify web player");
+            changed |= ImGui::Checkbox("##spweb", &g_set.spWeb);
+            hint("the way Spotify Free plays; for testing");
+        }
+        if (spWebMode()) {  // Spotify Free : le vrai son passe par le lecteur web de Spotify (connexion une fois)
+            label("Spotify Free player");
+            if (g_swAuth) ImGui::TextUnformatted("Connected");
+            else if (ImGui::Button("Sign in to Spotify (once)")) { g_swLogin = true; if (g_swStarted) plat::webShow(3, true); }
+            if (g_swAuth) { ImGui::SameLine(); if (ImGui::Button("Show the Spotify page")) { g_swLogin = true; plat::webShow(3, true); } }
+        }
+        section("Apple Music");
+        label(g_amAuth ? "Connected" : g_set.apple && !g_amReady ? "Starting..." : "Not connected");
+        if (!g_set.apple || !g_amAuth) {
+            if (ImGui::Button("Connect Apple Music")) { g_set.apple = true; g_amLogin = true; changed = true; if (g_amStarted) plat::webShow(1, true); }
+        } else if (ImGui::Button("Show Apple Music page")) { g_amLogin = true; plat::webShow(1, true); }
+        if (g_set.apple) { ImGui::SameLine(); if (ImGui::Button("Remove from Glass##am")) { g_set.apple = false; changed = true; } }
+        label("");
+        ImGui::TextDisabled("Apple's real player, hidden inside Glass. Subscription required for full songs (otherwise 30 s previews).");
+        label("");
+        ImGui::TextDisabled("Your playlists show up on the left. No account? Paste an Apple Music link with \"+\".");
+        if (!g_amDiag.empty()) { label("Diagnostic"); ImGui::TextDisabled("%s", g_amDiag.c_str()); }
+        section("SoundCloud");
+        label(g_scId ? ("Connected as " + g_scUser).c_str() : !g_scToken.empty() ? "Connecting..." : "Not connected");
+        if (g_scToken.empty()) { if (ImGui::Button("Connect SoundCloud")) g_scLogin = true; }
+        else if (ImGui::Button("Disconnect##sc")) scDisconnect();
+        label("");
+        ImGui::TextDisabled("Sign in on the real soundcloud.com page: your likes (even private) and your playlists show up on the left,");
+        label("");
+        ImGui::TextDisabled("and the heart in Glass likes or unlikes songs on SoundCloud too.");
+    }
+    if (page == "Discord & friends") {
+        section("Discord");
+        label("Discord status");
+        changed |= ImGui::Checkbox("##dc", &g_set.discord);
+        hint("\"Listening to Glass\" on your profile");
+        if (g_set.discord) {
+            label("Glass instead of Spotify");
+            changed |= ImGui::Checkbox("##dcs", &g_set.discordSp);
+            hint("then in Discord > Settings > Connected apps > Spotify, turn off \"Display Spotify as your status\"");
+            label("Lyrics on Discord");
+            changed |= ImGui::Checkbox("##dcl", &g_set.discordLyrics);
+            hint("the line being sung and the next one; Discord only allows a change every 5 seconds or so");
+            label("\"Get Glass\" button");
+            changed |= ImGui::Checkbox("##dcb", &g_set.discordBtn);
+            hint("on your status, for the others: opens the Glass page");
+        }
+        section("Listen together");
+        label("Listen together");
+        {
+            static char code[16];
+            if (g_partyRole == 0) {
+                if (ImGui::Button("Start a session")) {
+                    std::string c;
+                    std::mt19937 rng{std::random_device{}()};
+                    for (int i = 0; i < 6; i++) c += "abcdefghjkmnpqrstuvwxyz23456789"[rng() % 31];
+                    partyStart(true, c);
+                }
+                ImGui::SameLine(); ImGui::SetNextItemWidth(110 * S);
+                ImGui::InputTextWithHint("##pc", "code", code, sizeof code, ImGuiInputTextFlags_CharsNoBlank);
+                ImGui::SameLine();
+                if (ImGui::Button("Join") && strlen(code) >= 4) { std::string c = code; for (char& ch : c) ch = (char)tolower((unsigned char)ch); partyStart(false, c); }
+            } else {
+                ImGui::AlignTextToFramePadding();
+                ImGui::Text(g_partyRole == 1 ? "Hosting, code %s" : "Listening with code %s", g_partyCode.c_str());
+                if (g_partyRole == 1) { ImGui::SameLine(); if (ImGui::SmallButton("Copy code")) ImGui::SetClipboardText(g_partyCode.c_str()); }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Leave")) { g_partyGen++; g_partyRole = 0; g_status = "Left the session"; }
+            }
+            label("");
+            ImGui::TextDisabled("(a friend enters your code in their Glass: same song at the same moment; goes through ntfy.sh, a free public relay)");
+        }
+    }
+    if (page == "Shortcuts") {
+        section("Media keys and global shortcuts");
+        label("Keyboard media keys");
+        if (ImGui::Checkbox("##mk", &g_set.mediaKeys)) { plat::setMediaKeys(g_set.mediaKeys); changed = true; }
 #ifdef _WIN32
-    label("Close = minimize to tray");
-    changed |= ImGui::Checkbox("##tray", &g_set.tray);
-    ImGui::SameLine(); ImGui::TextDisabled("(music keeps playing)");
-    label("Launch at Windows startup");
-#else
-    label("Open at login");
+        {  // raccourcis globaux : marchent même quand Glass est derrière
+            static int cap = -1;
+            for (int i = 0; i < 5; i++) {
+                label(kHkNames[i]);
+                ImGui::PushID(800 + i);
+                std::string txt = cap == i ? "Press the keys... (Esc: none)" : hkText(g_set.hk[i * 2], g_set.hk[i * 2 + 1]);
+                if (ImGui::Button(txt.c_str(), {240 * S, 0})) cap = cap == i ? -1 : i;
+                ImGui::PopID();
+                if (i == 0) { hint("global shortcuts: work even when Glass is in the background"); }
+                if (cap != i) continue;
+                ImGuiIO& io = ImGui::GetIO();
+                for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_GamepadStart; k++) {
+                    if ((k >= ImGuiKey_LeftCtrl && k <= ImGuiKey_RightSuper) || !ImGui::IsKeyPressed((ImGuiKey)k, false)) continue;
+                    if (k == ImGuiKey_Escape) g_set.hk[i * 2] = g_set.hk[i * 2 + 1] = 0;
+                    else { g_set.hk[i * 2] = (io.KeyCtrl ? 1 : 0) | (io.KeyShift ? 2 : 0) | (io.KeyAlt ? 4 : 0) | (io.KeySuper ? 8 : 0); g_set.hk[i * 2 + 1] = k; }
+                    cap = -1; changed = true; applyHotkeys();
+                    break;
+                }
+            }
+        }
 #endif
-    if (ImGui::Checkbox("##st", &g_set.startup)) { plat::setStartup(g_set.startup); changed = true; }
-    label("Memory used");
-    ImGui::Text("Glass %zu MB + engine %zu MB", plat::memMB(false), plat::memMB(true));
-    label("Version");
-    if (GLASS_VERSION <= 0) ImGui::TextDisabled("built on this PC");
-    else ImGui::Text("%d", GLASS_VERSION);
-    ImGui::SameLine();
-    if (g_update.version > GLASS_VERSION) {
-        if (ImGui::Button(g_update.busy ? "Installing..." : "View and install update") && !g_update.busy) g_openUpdate = true;
-    } else if (ImGui::Button("Check for updates")) { g_updT = now(); checkUpdate(true); }
-    if (GLASS_VERSION > 0) { ImGui::SameLine(); if (ImGui::Button("Changelog")) showNews(GLASS_VERSION); }
-    if (!g_updMsg.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", g_updMsg.c_str()); }
-    label("Glass folder");
-    if (ImGui::Button("Open")) plat::openUrl(ustr(g_dir));
-    label("Full backup");
-    if (ImGui::Button("Back up (choose a folder)...")) g_pick = 9;
-    ImGui::SameLine();
-    if (ImGui::Button("Restore a backup...")) g_pick = 10;
-    ImGui::TextDisabled("One file with your settings, playlists, themes, lyrics and listening history. Your accounts and music files aren't in it.");
-
-    section("Apple Music");
-    label(g_amAuth ? "Connected" : g_set.apple && !g_amReady ? "Starting..." : "Not connected");
-    if (!g_set.apple || !g_amAuth) {
-        if (ImGui::Button("Connect Apple Music")) { g_set.apple = true; g_amLogin = true; changed = true; if (g_amStarted) plat::webShow(1, true); }
-    } else if (ImGui::Button("Show Apple Music page")) { g_amLogin = true; plat::webShow(1, true); }
-    if (g_set.apple) { ImGui::SameLine(); if (ImGui::Button("Remove from Glass##am")) { g_set.apple = false; changed = true; } }
-    label("");
-    ImGui::TextDisabled("Apple's real player, hidden inside Glass. Subscription required for full songs (otherwise 30 s previews).");
-    label("");
-    ImGui::TextDisabled("Your playlists show up on the left. No account? Paste an Apple Music link with \"+\".");
-    if (!g_amDiag.empty()) { label("Diagnostic"); ImGui::TextDisabled("%s", g_amDiag.c_str()); }
-
-    section("SoundCloud");
-    label(g_scId ? ("Connected as " + g_scUser).c_str() : !g_scToken.empty() ? "Connecting..." : "Not connected");
-    if (g_scToken.empty()) { if (ImGui::Button("Connect SoundCloud")) g_scLogin = true; }
-    else if (ImGui::Button("Disconnect##sc")) scDisconnect();
-    label("");
-    ImGui::TextDisabled("Sign in on the real soundcloud.com page: your likes (even private) and your playlists show up on the left,");
-    label("");
-    ImGui::TextDisabled("and the heart in Glass likes or unlikes songs on SoundCloud too.");
-
-    section("Spotify account");
-    label(g_spReady ? "Connected" : "Not connected");
-    if (ImGui::Button(g_spReady ? "Log out" : "Log in")) logout();
-
-    section("Shortcuts");
-    for (const char* s : {"Space: play / pause", "Ctrl + Left/Right arrows: previous / next", "Ctrl + Up/Down arrows: volume",
-                          "Ctrl + K: quick search (songs, playlists, themes, settings)", "Ctrl + F: search", "Ctrl + Z: undo a removal (song, playlist, queue, theme)", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
-                          "Alt + Left/Right arrows, mouse side buttons: back / forward"})
-        ImGui::TextDisabled("%s", s);
+        section("In Glass");
+        for (const char* s : {"Space: play / pause", "Ctrl + Left/Right arrows: previous / next", "Ctrl + Up/Down arrows: volume",
+                              "Ctrl + K: quick search (songs, playlists, themes, settings)", "Ctrl + F: search", "Ctrl + Z: undo a removal (song, playlist, queue, theme)", "Ctrl + L: lyrics", "Ctrl + Q: queue", "Ctrl + M: mini player",
+                              "Alt + Left/Right arrows, mouse side buttons: back / forward"})
+            ImGui::TextDisabled("%s", s);
+    }
+    if (page == "System") {
+        section("Window");
+        label("Always on top");
+        if (ImGui::Checkbox("##top", &g_set.topmost)) { setTopmost(); changed = true; }
+#ifdef _WIN32
+        label("Close = minimize to tray");
+        changed |= ImGui::Checkbox("##tray", &g_set.tray);
+        hint("music keeps playing");
+        label("Launch at Windows startup");
+#else
+        label("Open at login");
+#endif
+        if (ImGui::Checkbox("##st", &g_set.startup)) { plat::setStartup(g_set.startup); changed = true; }
+        section("Notifications");
+        label("Notification on song change");
+        changed |= ImGui::Checkbox("##ntf", &g_set.notify);
+        hint("only when Glass isn't the window in front");
+        label("Notification on new releases");
+        changed |= ImGui::Checkbox("##ntr", &g_set.notifyRel);
+        hint("when one of your artists releases something");
+        section("Updates and backup");
+        label("Version");
+        if (GLASS_VERSION <= 0) ImGui::TextDisabled("built on this PC");
+        else ImGui::Text("%d", GLASS_VERSION);
+        ImGui::SameLine();
+        if (g_update.version > GLASS_VERSION) {
+            if (ImGui::Button(g_update.busy ? "Installing..." : "View and install update") && !g_update.busy) g_openUpdate = true;
+        } else if (ImGui::Button("Check for updates")) { g_updT = now(); checkUpdate(true); }
+        if (GLASS_VERSION > 0) { ImGui::SameLine(); if (ImGui::Button("Changelog")) showNews(GLASS_VERSION); }
+        if (!g_updMsg.empty()) { ImGui::SameLine(); ImGui::TextDisabled("%s", g_updMsg.c_str()); }
+        label("Glass folder");
+        if (ImGui::Button("Open")) plat::openUrl(ustr(g_dir));
+        label("Full backup");
+        if (ImGui::Button("Back up (choose a folder)...")) g_pick = 9;
+        ImGui::SameLine();
+        if (ImGui::Button("Restore a backup...")) g_pick = 10;
+        ImGui::TextDisabled("One file with your settings, playlists, themes, lyrics and listening history. Your accounts and music files aren't in it.");
+        label("Memory used");
+        ImGui::Text("Glass %zu MB + engine %zu MB", plat::memMB(false), plat::memMB(true));
+    }
+    cardEnd();
+    ImGui::Unindent(pad);
     ImGui::Dummy({0, 20 * S});
     ImGui::EndChild();
-    if (changed) { applyStyle(); saveSettings(); }
+    ImGui::EndGroup();
+    static bool dirty = false;  // curseur tiré : écrit une fois, quand on le lâche
+    if (changed) { applyStyle(); dirty = true; }
+    if (dirty && !ImGui::IsMouseDown(0)) { dirty = false; saveSettings(); }
 }
 
 // Carte à partager : couleurs du thème, police de Glass ; dessinée et copiée en arrière-plan (téléchargement de la pochette).
@@ -7053,7 +7462,8 @@ static void homeView() {
         for (int i = 0; i < (int)as.size(); i++) {
             if (i % per) ImGui::SameLine(0, gap);
             ImGui::PushID(i);
-            if (shelfCard("a", artistPic(as[i].name), "", as[i].name, std::to_string(as[i].n) + (as[i].n > 1 ? " songs" : " song"), cs, true)) open = as[i].name;
+            if (ImVec2 cell{cs, cs + 50 * S}; !ImGui::IsRectVisible(cell)) ImGui::Dummy(cell);  // hors de l'écran : ni photo à télécharger, ni dessin
+            else if (shelfCard("a", artistPic(as[i].name), "", as[i].name, std::to_string(as[i].n) + (as[i].n > 1 ? " songs" : " song"), cs, true)) open = as[i].name;
             ImGui::PopID();
             if (i % per == per - 1) ImGui::Dummy({0, 8 * S});
         }
@@ -7422,7 +7832,11 @@ static void statsView() {
     if (period == 0) since = nowS - 7 * 86400;
     else if (period == 1) since = nowS - 30 * 86400;
     else if (period == 2) since = yearStart(nowS);
-    Recap rc = recapSince(since, nowS);
+    static Recap rc;  // relu seulement si l'historique, la période ou la minute changent
+    static size_t rcN = SIZE_MAX;
+    static int rcP = -1;
+    static long long rcMin = 0;
+    if (rcN != g_history.size() || rcP != period || rcMin != nowS / 60) { rcN = g_history.size(); rcP = period; rcMin = nowS / 60; rc = recapSince(since, nowS); }
     long long total = rc.total;
     int plays = rc.plays;
     auto& arts = rc.arts; auto& songs = rc.songs; double* hours = rc.hours;
@@ -7577,7 +7991,7 @@ static void searchView() {
     if (!g_searchBuf[0]) { ImGui::TextDisabled("Type a song, artist or album in the bar on the left."); return; }
     static int tab = 0;  // 0 tout (bibliothèque + catalogue), 1 SoundCloud, 2 YouTube Music
     ImGui::Spacing();
-    if (pills("srch", {"All", "SoundCloud", "YouTube"}, tab)) {}
+    pills("srch", {"All", "SoundCloud", "YouTube"}, tab);
     ImGui::Spacing();
     if (tab != 0) {
         List* l = findList(tab == 1 ? "search:sc" : "search:yt");
@@ -7703,7 +8117,7 @@ static void mainView() {
             ImGui::PopID();
         }
         ImGui::EndChild();
-        ImGui::TextDisabled("TITRES");
+        ImGui::TextDisabled("SONGS");
     }
 
     if (l->tracks.empty() && l->loaded) {
@@ -7784,7 +8198,7 @@ static void playerBar() {
     if (iconBtn("more", I_MORE, 34 * S, g_sleepAt > 0 || g_sleepEnd)) ImGui::OpenPopup("more");
     ImGui::SetItemTooltip("Sleep timer, speed, mini player");
     if (ImGui::BeginPopup("more")) {
-        ImGui::TextDisabled("MINUTERIE");
+        ImGui::TextDisabled("SLEEP TIMER");
         if (g_sleepAt > 0) ImGui::Text("Stopping in %d min", (int)((g_sleepAt - now()) / 60) + 1);
         if (g_sleepEnd) ImGui::Text("Stopping at end of song");
         for (int m : {15, 30, 45, 60, 90}) if (ImGui::MenuItem((std::to_string(m) + " minutes").c_str())) { g_sleepAt = now() + m * 60; g_sleepEnd = false; }
@@ -7912,39 +8326,6 @@ static void toggleFull() {  // lecteur plein écran ; Échap ou F11 pour sortir
     if (g_mini) toggleMini();
     g_full = !g_full;
     plat::setFullscreen(g_full);
-}
-
-// Image qui s'efface vers la droite : pleine jusqu'à `from` (fraction de la largeur), puis transparente au bord (courbe douce).
-static void imageFade(ImDrawList* dl, ImTextureID tx, ImVec2 a, ImVec2 b, float from, float alpha = 1, bool down = false) {  // down : vers le bas (écran vertical)
-    const int N = 16;  // bandes : la transparence passe d'un sommet à l'autre
-    auto al = [&](float u) { float t = u <= from ? 0 : (u - from) / (1 - from); return (ImU32)(255 * alpha * (1 - t * t * (3 - 2 * t))) << IM_COL32_A_SHIFT | 0x00FFFFFF; };
-    dl->PushTexture(tx);
-    dl->PrimReserve(6 * N, 4 * N);
-    for (int k = 0; k < N; k++) {
-        float u0 = k == 0 ? 0 : from + (1 - from) * (k - 1) / (N - 1), u1 = from + (1 - from) * k / (N - 1);
-        ImDrawIdx i = (ImDrawIdx)dl->_VtxCurrentIdx;
-        dl->PrimWriteIdx(i); dl->PrimWriteIdx(i + 1); dl->PrimWriteIdx(i + 2); dl->PrimWriteIdx(i); dl->PrimWriteIdx(i + 2); dl->PrimWriteIdx(i + 3);
-        if (down) {
-            float y0 = a.y + (b.y - a.y) * u0, y1 = a.y + (b.y - a.y) * u1;
-            dl->PrimWriteVtx({a.x, y0}, {0, u0}, al(u0)); dl->PrimWriteVtx({b.x, y0}, {1, u0}, al(u0));
-            dl->PrimWriteVtx({b.x, y1}, {1, u1}, al(u1)); dl->PrimWriteVtx({a.x, y1}, {0, u1}, al(u1));
-        } else {
-            float x0 = a.x + (b.x - a.x) * u0, x1 = a.x + (b.x - a.x) * u1;
-            dl->PrimWriteVtx({x0, a.y}, {u0, 0}, al(u0)); dl->PrimWriteVtx({x1, a.y}, {u1, 0}, al(u1));
-            dl->PrimWriteVtx({x1, b.y}, {u1, 1}, al(u1)); dl->PrimWriteVtx({x0, b.y}, {u0, 1}, al(u0));
-        }
-    }
-    dl->PopTexture();
-}
-
-// Pochette en grand : la plus haute définition que donne le service (les listes n'utilisent que la petite).
-static std::string hiRes(std::string u) {
-    auto swap = [&](const char* a, const char* b) { if (size_t p = u.find(a); p != std::string::npos) { u.replace(p, strlen(a), b); return true; } return false; };
-    if (u.find("i.scdn.co/image/") != std::string::npos) swap("00001e02", "0000b273") || swap("00004851", "0000b273");  // Spotify : 300 / 64 -> 640 px
-    else if (u.find("sndcdn.com") != std::string::npos) swap("-t300x300.", "-t500x500.") || swap("-large.", "-t500x500.");  // SoundCloud
-    else if (u.find("mzstatic.com") != std::string::npos) swap("300x300", "1000x1000") || swap("100x100", "1000x1000");  // Apple / iTunes
-    else if (u.find("dzcdn.net") != std::string::npos) swap("250x250", "1000x1000");  // Deezer
-    return u;
 }
 
 // Mode vinyle : la pochette au centre d'un disque qui tourne, un bras qui avance avec le titre ; au changement de titre, on change de disque.
@@ -8265,8 +8646,6 @@ static bool beginDialog(const char* name, float w) {
 }
 
 // ---------- recherche rapide (Ctrl+K) : titres, listes, artistes, thèmes, réglages et actions, tout au clavier ----------
-static bool g_openQuick = false;
-static void openWrapped();
 struct Hit { int rank; std::string title, sub, kind, image, uri; const char* icon; ImVec4 dot; std::function<void()> go; };
 static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx tenu
     out.clear();
@@ -8305,12 +8684,9 @@ static void quickHits(const std::string& q, std::vector<Hit>& out) {  // g_mx te
     for (auto& l : g_lists) if (!l.hidden)
         add(0, l.name, "", isAlbum(l.uri) ? "Album" : "Playlist", "", [&](Hit& h) { h.image = l.image; h.uri = l.uri; h.go = [u = l.uri] { g_view = u; g_lyricsOpen = false; }; });
     if (words.empty()) return;  // rien de tapé : les actions et tes listes
-    static const struct { const char *name, *more; } secs[] = {
-        {"Themes", "gallery import export share day night hour"}, {"Colors and glass", "accent color tint background wallpaper lyrics on desktop ascii particles neon blur corners logo font desktop"},
-        {"Display", "text size vinyl record lyrics animation album density translation"}, {"Playback", "crossfade radio speed source sleep listen together discord spotify free download cache"},
-        {"Equalizer", "bass treble sound"}, {"Window and system", "notification startup tray update version backup restore memory top"},
-        {"Apple Music", "account sign in"}, {"SoundCloud", "account sign in"}, {"Spotify account", "sign in log out"}, {"Shortcuts", "keyboard keys"}};
-    for (auto& s : secs) add(2, s.name, "", "Settings", s.more, [&](Hit& h) { h.icon = I_GEAR; h.go = [n = s.name] { g_view = "settings"; g_lyricsOpen = false; g_goSection = n; }; });
+    auto go = [](const char* n) { return [n] { g_view = "settings"; g_lyricsOpen = false; g_goSection = n; }; };
+    for (auto& p : kSetPages) add(2, p.name, "", "Settings", p.more, [&](Hit& h) { h.icon = p.icon; h.go = go(p.name); });
+    for (auto& o : kSetOpts) if (strcmp(o.name, o.page)) add(2, o.name, o.page, "Setting", o.more, [&](Hit& h) { h.icon = I_GEAR; h.go = go(o.name); });
     for (const Theme& t : kThemes) add(2, t.name, "", "Theme", "theme", [&](Hit& h) { h.dot = {t.acc[0], t.acc[1], t.acc[2], 1}; h.go = [t] { applyTheme(t); saveSettings(); }; });
     for (auto& m : g_myThemes) add(2, m.name, "", "Theme", "theme", [&](Hit& h) { h.dot = {m.t.acc[0], m.t.acc[1], m.t.acc[2], 1}; h.go = [m] { applyTheme(m.t); g_set.wall = m.wall; saveSettings(); }; });
     for (auto& a : libraryArtists()) add(0, a.name, "", "Artist", "", [&](Hit& h) { h.icon = I_NOTE; h.go = [n = a.name] { openLibArtist(n); }; });
@@ -9040,6 +9416,7 @@ int app::timeoutMs(bool visible, bool front) {
     std::lock_guard lk(g_mx);
     if (visible && g_anim) return 15;     // animations : fluide, plafonné à ~60 images/s
     if (visible && g_animBg) return 33;   // fond animé, particules : ~30 images/s
+    if (visible && g_animSlow) return 80; // pochette floue qui dérive : 12 images/s
     bool rpcLyr = g_set.discord && g_set.discordLyrics;  // paroles sur Discord : on suit les phrases même caché
     if (isPlaying()) return !visible ? (rpcLyr ? 400 : 1000) : g_lyricsOpen || (g_mini && g_miniLyrics) ? 80 : rpcLyr ? 400 : front ? 500 : 1000;  // progression, fin de titre
     if (g_sleepAt > 0) return 1000;       // minuterie
@@ -9141,6 +9518,7 @@ bool app::tick() {
 void app::frame() {
     std::lock_guard lk(g_mx);
     g_anim = false;
+    g_frameT = now();
     drawUI();
 }
 
@@ -9209,86 +9587,210 @@ static void deskWidget(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : carte « aujo
     }
 }
 
-static bool deskLyrReady() { return g_has && g_lyrKey == g_cur.uri && g_lyrState == 2 && g_lyrSynced && !g_lyr.empty(); }
-
-static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chantée en grand (karaoké) et la suivante, en bas de l'écran principal
-    if (!g_has) return;
-    ensureLyrics(g_cur, false);
-    if (!deskLyrReady()) return;
-    auto off = g_lyrOff.find(g_cur.uri);
-    double pos = posMs() + (off == g_lyrOff.end() ? 0 : off->second) + 120;
-    int n = (int)g_lyr.size(), cur = -1;
-    while (cur + 1 < n && g_lyr[cur + 1].t <= pos) cur++;
-    float age = cur >= 0 ? (float)(pos - g_lyr[cur].t) : 1e6f;
-    if (cur == n - 1 && age > 8000) return;  // paroles finies
-    float s = std::max(1.f, std::min(m.z, m.w) / 1080.f), cx = m.x + m.z * 0.5f, maxW = m.z * 0.62f, y = m.y + m.w * 0.76f;  // y : bas de la phrase chantée
-    float k = g_set.animations ? std::clamp(age / 350, 0.f, 1.f) : 1, on = isPlaying() ? 1.f : 0.5f;
-    k = 1 - (1 - k) * (1 - k) * (1 - k);
-    auto text = [&](int i) { return i < 0 || i >= n ? std::string() : g_lyr[i].w.find_first_not_of(' ') == std::string::npos ? std::string(u8"♪") : g_lyr[i].w; };
-    // un bloc de texte centré, coupé en plusieurs lignes si besoin ; fill : part déjà chantée ; up : y = le bas du bloc
-    auto block = [&](const std::string& t, ImFont* f, float size, float y, bool up, float alpha, float fill) {
-        if (t.empty() || alpha <= 0.01f) return;
-        std::vector<std::pair<std::string, float>> rows;
-        float total = 0;
-        for (const char *p = t.c_str(), *e = p + t.size(); p < e;) {
-            const char* q = std::max(p + 1, f->CalcWordWrapPosition(size, p, e, maxW));
-            std::string r(p, q);
-            float w = f->CalcTextSizeA(size, FLT_MAX, 0, r.c_str()).x;
-            rows.push_back({r, w}); total += w;
-            for (p = q; p < e && *p == ' ';) p++;
-        }
-        auto ink = [&](int c, float a) { return IM_COL32(c, c, c, (int)(255 * std::clamp(a * alpha * on, 0.f, 1.f))); };
-        float lh = size * 1.22f, sung = total * fill;
-        if (up) y -= lh * rows.size();
-        for (auto& [r, w] : rows) {
-            ImVec2 p{cx - w * 0.5f, y};
-            for (ImVec2 d : {ImVec2{0, 3}, ImVec2{2, 1}, ImVec2{-2, 1}}) dl->AddText(f, size, p + d * s, ink(0, 0.35f), r.c_str());  // ombre : lisible sur toutes les images
-            dl->AddText(f, size, p, ink(255, 0.5f), r.c_str());
-            if (sung > 0) {
-                dl->PushClipRect(p, p + ImVec2{std::min(sung, w), lh}, true);
-                dl->AddText(f, size, p, ink(255, 1), r.c_str());
-                dl->PopClipRect();
-            }
-            sung -= w; y += lh;
-        }
-    };
-    if (g_glowTex) dl->AddImage(g_glowTex, {cx - maxW * 0.65f, y - 170 * s}, {cx + maxW * 0.65f, y + 110 * s}, {0, 0}, {1, 1}, IM_COL32(0, 0, 0, (int)(140 * on)));  // halo sombre derrière
-    float fill = 0;
-    if (cur >= 0) fill = std::clamp(age / std::clamp((float)((cur + 1 < n ? g_lyr[cur + 1].t : g_lyr[cur].t + 4000) - g_lyr[cur].t), 1.f, 8000.f), 0.f, 1.f);
-    block(text(cur - 1), g_bold, 46 * s, y - 30 * s * k, true, 1 - k, 1);          // l'ancienne monte et s'efface
-    block(text(cur), g_bold, 46 * s, y + 30 * s * (1 - k), true, k, fill);          // la nouvelle arrive d'en dessous
-    block(text(cur + 1), ImGui::GetFont(), 25 * s, y + 12 * s + 16 * s * (1 - k), false, k * 0.9f, 0);
+// Couleurs du texte posé sur le bureau ou un jeu : blanc, accent du thème ou les deux teintes de la pochette, éclaircies pour rester lisibles.
+static void inkColors(int mode, ImVec4& main, ImVec4& second) {
+    main = second = {1, 1, 1, 1};
+    if (!mode) return;
+    main = second = acc();
+    if (mode == 2) {
+        tex(g_cur.image, 64, true);
+        if (auto it = g_pal.find(g_cur.image); it != g_pal.end()) { main = it->second.duo[0]; second = it->second.duo[1]; }
+    }
+    for (ImVec4* c : {&main, &second}) {
+        float m = std::max({c->x, c->y, c->z, 0.01f});
+        *c = {0.25f + 0.75f * c->x / m, 0.25f + 0.75f * c->y / m, 0.25f + 0.75f * c->z / m, 1};
+    }
 }
 
-int app::desktopFps() { std::lock_guard lk(g_mx); return g_set.deskBg || (g_set.deskLyrics && isPlaying() && deskLyrReady()) ? 30 : 1; }
-
-void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens) {
-    std::lock_guard lk(g_mx);
-    if (g_set.deskBg) {  // fond animé (Saturne sinon) : une seule scène étalée sur tous les écrans, son centre au milieu du principal
-        ImVec4 m = screens.empty() ? ImVec4{0, 0, size.x, size.y} : screens[0];
-        ImVec2 c{m.x + m.z / 2, m.y + m.w / 2}, h{std::max(c.x, size.x - c.x), std::max(c.y, size.y - c.y)};
-        g_artMid = true;
-        artBg(dl, c - h, c + h, (g_set.bg >= 10 && g_set.bg <= 30) || g_set.bg >= 40 ? g_set.bg : 10, 14 * g_set.asciiSize);
-        g_artMid = false;
+struct TextRow { std::string s; float w; };
+static std::vector<TextRow> wrapRows(const std::string& t, ImFont* f, float size, float maxW) {
+    std::vector<TextRow> rows;
+    for (const char *p = t.c_str(), *e = p + t.size(); p < e;) {
+        const char* q = std::max(p + 1, f->CalcWordWrapPosition(size, p, e, maxW));
+        std::string r(p, q);
+        float w = f->CalcTextSizeA(size, FLT_MAX, 0, r.c_str()).x;
+        rows.push_back({std::move(r), w});
+        for (p = q; p < e && *p == ' ';) p++;
     }
+    return rows;
+}
+// Lignes d'une phrase, à partir de p (align : 0 à gauche, 0,5 centrées). fill : part déjà chantée ; rest : opacité de ce qui ne l'est pas ; ls : animation ; u : échelle.
+static void drawRows(ImDrawList* dl, const std::vector<TextRow>& rows, ImFont* f, float size, ImVec2 p, float align, float alpha, float fill, float rest, ImVec4 ink, int ls, int idx, float u) {
+    auto tone = [&](ImVec4 c, float a) { c.w = std::clamp(a * alpha, 0.f, 1.f); return ImGui::ColorConvertFloat4ToU32(c); };
+    float lh = size * 1.22f, sung = 0;
+    for (auto& r : rows) sung += r.w * fill;
+    for (auto& r : rows) {
+        ImVec2 q{p.x - r.w * align, p.y};
+        for (ImVec2 d : {ImVec2{0, 3}, ImVec2{2, 1}, ImVec2{-2, 1}}) dl->AddText(f, size, q + d * u, tone({0, 0, 0, 1}, ls == 1 ? 0.12f : 0.35f), r.s.c_str());  // ombre : lisible sur toutes les images
+        if (ls) sungText(dl, f, size, q, r.s.c_str(), r.s.c_str() + r.s.size(), r.w, lh, std::clamp(sung, 0.f, r.w), ls, alpha, idx, u, g_set.deskLyrColor ? ink : acc(), ink, &r == &rows[0]);
+        else {
+            if (sung < r.w) dl->AddText(f, size, q, tone(ink, rest), r.s.c_str());
+            if (sung > 0) {
+                dl->PushClipRect(q, q + ImVec2{std::min(sung, r.w), lh}, true);
+                dl->AddText(f, size, q, tone(ink, 1), r.s.c_str());
+                dl->PopClipRect();
+            }
+        }
+        sung -= r.w; p.y += lh;
+    }
+}
+static std::string lyricText(int i) { return i < 0 || i >= (int)g_lyr.size() ? "" : g_lyr[i].w.find_first_not_of(' ') == std::string::npos ? u8"♪" : g_lyr[i].w; }
+static float sungPart(int i, double pos) {  // part déjà chantée d'une phrase
+    if (i < 0) return 0;
+    float end = i + 1 < (int)g_lyr.size() ? (float)(g_lyr[i + 1].t - g_lyr[i].t) : 4000.f;
+    return std::clamp((float)(pos - g_lyr[i].t) / std::clamp(end, 1.f, 8000.f), 0.f, 1.f);
+}
+
+// Bureau comme le lecteur plein écran : la pochette à gauche qui se fond dans son flou, le titre dessus, toutes les paroles à droite. m : écran principal. false : rien en lecture.
+static bool deskScene(ImDrawList* dl, ImVec2 size, ImVec4 m, bool still) {
+    if (!g_has) return false;
+    ensureLyrics(g_cur, false);
+    bool portrait = m.w > m.z * 1.1f;
+    float s = std::max(1.f, std::min(m.z, m.w) / 1080.f), cs = portrait ? m.z : m.w, bot = m.y + m.w;
+    coverBackdrop(dl, {0, 0}, size);
+    dl->AddRectFilledMultiColor({0, 0}, size, IM_COL32(0, 0, 0, 140), IM_COL32(0, 0, 0, 115), IM_COL32(0, 0, 0, 158), IM_COL32(0, 0, 0, 184));
+    float k;
+    if (ImTextureID tx = coverHD(k)) imageFade(dl, tx, {m.x, m.y}, {m.x + cs, m.y + cs}, portrait ? 0.55f : 0.4f, k * (isPlaying() ? 1.f : 0.7f), portrait);
+    dl->AddRectFilledMultiColor({m.x, bot - m.w * 0.45f}, {m.x + m.z, bot}, 0, 0, IM_COL32(0, 0, 0, 77), IM_COL32(0, 0, 0, 210));
+    float x0 = m.x + 48 * s, cw = std::min(cs * 0.6f, 460 * s), ty = bot - 170 * s;
+    ImVec4 clip{x0, m.y, x0 + cw, bot};
+    dl->AddText(g_bold, 30 * s, {x0, ty}, IM_COL32_WHITE, g_cur.title.c_str(), nullptr, 0, &clip);
+    dl->AddText(ImGui::GetFont(), 19 * s, {x0, ty + 38 * s}, IM_COL32(255, 255, 255, 180), g_cur.artist.c_str(), nullptr, 0, &clip);
+    if (still || !syncedLyrics()) return true;
+
+    // toutes les paroles : la phrase chantée reste vers le milieu, la liste glisse derrière elle
+    float lx = portrait ? x0 : m.x + std::max(cs * 0.88f, m.z * 0.52f), lw = m.x + m.z - 60 * s - lx, top = portrait ? m.y + cs * 0.72f : m.y + (g_set.deskStats ? 240 : 60) * s, h = (portrait ? ty - 30 * s : bot - 90 * s) - top;
+    float fs = 25 * s * g_set.deskLyrSize / 100.f, lh = fs * 1.22f, gap = fs * 0.55f;
+    static std::vector<std::vector<TextRow>> rows;
+    static std::string key;
+    static float scroll = 0;
+    static double last = 0;
+    std::string id = g_lyrKey + "|" + std::to_string(g_lyr.size()) + "|" + std::to_string((int)lw) + "|" + std::to_string((int)(fs * 10)) + "|" + g_set.font;
+    bool fresh = id != key;
+    if (fresh) {
+        key = id;
+        rows.clear();
+        for (int i = 0; i < (int)g_lyr.size(); i++) rows.push_back(wrapRows(lyricText(i), g_bold, fs, lw));
+    }
+    double pos;
+    int cur = lyricAt(120, pos);
+    float y = 0, target = 0;
+    for (int i = 0; i < (int)rows.size(); y += rows[i].size() * lh + gap, i++) if (i == cur) target = y;
+    float dt = (float)std::clamp(now() - last, 0.0, 0.2);
+    last = now();
+    scroll = fresh || !g_set.animations ? target : scroll + (target - scroll) * std::min(1.f, dt * 6);
+    ImVec4 ink, ink2;
+    inkColors(g_set.deskLyrColor, ink, ink2);
+    y = top + h * 0.4f - scroll;
+    for (int i = 0; i < (int)rows.size(); i++) {
+        float bh = rows[i].size() * lh, edge = std::min(y - top, top + h - y - bh) / (90 * s);  // s'efface en haut et en bas
+        if (edge > 0) {
+            float a = std::min(1.f, edge) * (isPlaying() ? 1.f : 0.6f);
+            if (i == cur) drawRows(dl, rows[i], g_bold, fs, {lx, y}, 0, a, sungPart(i, pos), 0.5f, ink, g_set.animations ? g_set.deskLyrStyle : 0, i, s);
+            else for (size_t j = 0; j < rows[i].size(); j++) dl->AddText(g_bold, fs, {lx, y + j * lh}, ImGui::ColorConvertFloat4ToU32({ink2.x, ink2.y, ink2.z, a * (i < cur ? 0.3f : 0.45f)}), rows[i][j].s.c_str());
+        }
+        y += bh + gap;
+    }
+    return true;
+}
+
+static void deskLyrics(ImDrawList* dl, ImVec4 m) {  // g_mx tenu : phrase chantée en grand (karaoké) et la suivante, sur l'écran principal
+    if (!g_has) return;
+    ensureLyrics(g_cur, false);
+    if (!syncedLyrics()) return;
+    double pos;
+    int n = (int)g_lyr.size(), cur = lyricAt(120, pos);
+    float age = cur >= 0 ? (float)(pos - g_lyr[cur].t) : 1e6f;
+    if (cur == n - 1 && age > 8000) return;  // paroles finies
+    float s = std::max(1.f, std::min(m.z, m.w) / 1080.f) * g_set.deskLyrSize / 100.f, cx = m.x + m.z * 0.5f, maxW = m.z * 0.62f;
+    float y = m.y + m.w * (g_set.deskLyrPos == 0 ? 0.76f : g_set.deskLyrPos == 1 ? 0.52f : 0.2f);  // bas de la phrase chantée
+    ImVec4 ink, ink2;
+    inkColors(g_set.deskLyrColor, ink, ink2);
+    int style = g_set.animations ? g_set.deskLyrStyle : 0;
+    float k = g_set.animations ? std::clamp(age / 350, 0.f, 1.f) : 1, on = isPlaying() ? 1.f : 0.5f;
+    k = 1 - (1 - k) * (1 - k) * (1 - k);
+    auto block = [&](int i, ImFont* f, float size, float y, bool up, float alpha, float fill, ImVec4 c4, int ls) {  // une phrase centrée, sur plusieurs lignes si besoin ; up : y = le bas du bloc
+        if (alpha <= 0.01f) return;
+        auto rows = wrapRows(lyricText(i), f, size, maxW);
+        drawRows(dl, rows, f, size, {cx, up ? y - size * 1.22f * rows.size() : y}, 0.5f, alpha * on, fill, 0.5f, c4, ls, i, s);
+    };
+    if (g_glowTex) dl->AddImage(g_glowTex, {cx - maxW * 0.65f, y - 170 * s}, {cx + maxW * 0.65f, y + 110 * s}, {0, 0}, {1, 1}, IM_COL32(0, 0, 0, (int)(140 * on)));  // halo sombre derrière
+    block(cur - 1, g_bold, 46 * s, y - 30 * s * k, true, 1 - k, 1, ink, 0);          // l'ancienne monte et s'efface
+    block(cur, g_bold, 46 * s, y + 30 * s * (1 - k), true, k, sungPart(cur, pos), ink, style);          // la nouvelle arrive d'en dessous
+    block(cur + 1, ImGui::GetFont(), 25 * s, y + 12 * s + 16 * s * (1 - k), false, k * 0.9f, 0, ink2, 0);
+}
+
+int app::desktopFps() { std::lock_guard lk(g_mx); return g_set.deskLyrics && isPlaying() && syncedLyrics() ? 30 : g_deskFps; }
+bool app::gamePause() { std::lock_guard lk(g_mx); return g_set.gamePause; }
+
+// ---------- overlay : le titre et la phrase chantée dans un coin, par-dessus un jeu ----------
+static std::string g_ovKey;     // ce qui est affiché (titre, phrase) : on ne redessine que s'il change
+static double g_ovT = -10;      // depuis quand
+static std::string ovLine() {   // phrase chantée ; vide : pas de paroles, ou passage sans chant
+    double pos;
+    int cur = syncedLyrics() ? lyricAt(150, pos) : -1;
+    if (cur < 0 || (cur + 1 == (int)g_lyr.size() && pos - g_lyr[cur].t > 8000)) return "";
+    return g_lyr[cur].w.find_first_not_of(' ') == std::string::npos ? "" : g_lyr[cur].w;
+}
+app::Overlay app::overlay(bool game, bool front) {
+    std::lock_guard lk(g_mx);
+    Overlay o;
+    if (!g_set.overlay || !g_has || !isPlaying() || front || (g_set.overlay == 1 && !game)) return o;
+    ensureLyrics(g_cur, false);
+    o.show = true; o.pos = g_set.ovPos; o.scale = g_set.ovSize / 100.f;
+    std::string key = g_cur.uri + "\n" + ovLine();
+    if (key != g_ovKey) { g_ovKey = key; g_ovT = now(); }
+    double age = now() - g_ovT;
+    o.waitMs = age < 0.3 ? 33 : 100;   // 100 : assez pour attraper chaque nouvelle phrase, sans rien redessiner entre deux
+    o.draw = age < 0.4;
+    return o;
+}
+void app::overlayFrame(ImDrawList* dl, ImVec2 size, float s) {
+    std::lock_guard lk(g_mx);
+    if (!g_has) return;
+    std::string line = ovLine(), top = line.empty() ? g_cur.title : g_cur.title + u8" · " + g_cur.artist, big = line.empty() ? g_cur.artist : line;
+    ImFont* f = ImGui::GetFont();
+    float k = g_set.animations ? std::clamp((float)(now() - g_ovT) / 0.25f, 0.f, 1.f) : 1, pad = 10 * s, cs = size.y - 2 * pad, maxW = size.x - cs - 3 * pad;
+    float fs = 22 * s;
+    for (float z : {22.f, 18.f, 15.f}) { fs = z * s; if (g_bold->CalcTextSizeA(fs, FLT_MAX, 0, big.c_str()).x <= maxW) break; }  // phrase longue : plus petite
+    float w = std::min(maxW, std::max(g_bold->CalcTextSizeA(fs, FLT_MAX, 0, big.c_str()).x, f->CalcTextSizeA(14 * s, FLT_MAX, 0, top.c_str()).x)), W = w + cs + 3 * pad;
+    int side = g_set.ovPos % 3;  // collé au bord choisi
+    ImVec2 a{side == 0 ? 0 : side == 1 ? (size.x - W) / 2 : size.x - W, 0}, b = a + ImVec2{W, size.y};
+    dl->AddRectFilled(a, b, IM_COL32(10, 10, 14, 175), 14 * s);
+    ImVec2 c = a + ImVec2{pad, pad};
+    if (ImTextureID t = tex(g_cur.image, 96)) dl->AddImageRounded(t, c, c + ImVec2{cs, cs}, {0, 0}, {1, 1}, IM_COL32_WHITE, 8 * s);
+    ImVec4 clip{a.x + cs + 2 * pad, a.y, b.x - pad * 0.5f, b.y};
+    dl->AddText(f, 14 * s, {clip.x, a.y + 13 * s}, IM_COL32(255, 255, 255, 165), top.c_str(), nullptr, 0, &clip);
+    dl->AddText(g_bold, fs, {clip.x, a.y + 47 * s - fs * 0.55f + 6 * s * (1 - k)}, IM_COL32(255, 255, 255, (int)(255 * k)), big.c_str(), nullptr, 0, &clip);
+}
+
+void app::desktopFrame(ImDrawList* dl, ImVec2 size, const std::vector<ImVec4>& screens, const std::vector<ImVec4>& seen, bool still) {
+    std::lock_guard lk(g_mx);
+    bool wa = g_anim, wb = g_animBg, ws = g_animSlow;  // ceux de la fenêtre : le bureau a son propre rythme
+    g_anim = g_animBg = g_animSlow = false;
+    g_onDesk = true;
+    g_artScreens = g_deskFps > 1 ? &seen : nullptr;  // fond immobile : tout dessiner, il ne sera pas refait tout de suite
+    bool scene = g_set.deskLyrics && g_set.deskLyrMode == 1 && !screens.empty() && deskScene(dl, size, screens[0], still);
+    if (scene) {}
+    else if (g_set.deskBg && !screens.empty()) paintBg(dl, {0, 0}, size, screens);  // le même fond que dans Glass, étalé sur tous les écrans
     else {  // carte seule : l'image du bureau de Windows, remplie sur chaque écran comme le fait Windows
         std::string wall = plat::wallpaper();
-        ImTextureID tx = tex(wall, 2560);
-        auto d = g_texDim.find(wall + "|2560");
         for (auto& m : screens) {
             ImVec2 p0{m.x, m.y}, p1{m.x + m.z, m.y + m.w};
-            if (!tx || d == g_texDim.end() || d->second.x <= 0) { dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255)); continue; }
-            float k = std::max(m.z / d->second.x, m.w / d->second.y), uw = m.z / (d->second.x * k), uh = m.w / (d->second.y * k);
-            dl->AddImage(tx, p0, p1, {(1 - uw) / 2, (1 - uh) / 2}, {(1 + uw) / 2, (1 + uh) / 2});
+            if (!fillImage(dl, p0, p1, wall, 2560)) dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255));
         }
     }
+    g_onDesk = false;
+    g_artScreens = nullptr;
+    g_deskFps = g_anim || g_animBg ? 30 : g_animSlow ? 12 : 1;
+    g_anim = wa; g_animBg = wb; g_animSlow = ws;
     if (g_set.deskStats && !screens.empty()) deskWidget(dl, screens[0]);
-    if (g_set.deskLyrics && !screens.empty()) deskLyrics(dl, screens[0]);
+    if (g_set.deskLyrics && !scene && !still && !screens.empty()) deskLyrics(dl, screens[0]);
 }
 
 bool app::caption(float x, float y, float w, float) {
     if (g_full) return false;  // plein écran : rien à déplacer
-    if (g_mini) return x < 140 * S || y < 8 * S || y > 156 * S;  // pochette, bord haut, paroles = poignée  // pochette, bord haut, paroles = poignée
+    if (g_mini) return x < 140 * S || y < 8 * S || y > 156 * S;  // pochette, bord haut, paroles = poignée
     if (x >= g_updRect.x && x < g_updRect.x + g_updRect.z && y >= g_updRect.y && y < g_updRect.y + g_updRect.w) return false;
 #ifdef __APPLE__
     return y < 42 * S && x > 70 * S && x < w - 46 * S;  // boutons ronds du Mac à gauche, mini-lecteur à droite

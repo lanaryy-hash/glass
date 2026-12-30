@@ -515,6 +515,7 @@ bool plat::decodeImage(const std::string& s, int size, std::vector<uint8_t>& px,
     }
 }
 
+void plat::freeTexture(ImTextureID id) { GLuint t = (GLuint)(intptr_t)id; if (t) glDeleteTextures(1, &t); }
 ImTextureID plat::makeTexture(const uint8_t* px, int w, int h) {
     GLuint t;
     glGenTextures(1, &t);
@@ -805,7 +806,7 @@ int main(int, char**) {
         }];
 
         // Boucle à la demande : on ne redessine que s'il se passe quelque chose (0 % CPU au repos).
-        while (!glfwWindowShouldClose(g_win)) {
+        while (!glfwWindowShouldClose(g_win)) { @autoreleasepool {  // libère à chaque tour les objets temporaires du système
             bool visible = !glfwGetWindowAttrib(g_win, GLFW_ICONIFIED) && (g_ns.occlusionState & NSWindowOcclusionStateVisible);
             int t = app::timeoutMs(visible, glfwGetWindowAttrib(g_win, GLFW_FOCUSED));
             if (visible && glfwGetTime() - g_lastInput < 1.0) t = t < 0 ? 15 : std::min(t, 15);
@@ -822,7 +823,7 @@ int main(int, char**) {
             glClear(GL_COLOR_BUFFER_BIT);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             glfwSwapBuffers(g_win);
-        }
+        } }
 
         if (g_engIn >= 0) ::close(g_engIn);  // le moteur s'arrête seul
         { std::lock_guard lk(g_pidMx); for (pid_t p : g_pids) kill(p, SIGTERM); }

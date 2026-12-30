@@ -23,12 +23,14 @@ if(WIN32)
     ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp)
   target_include_directories(Glass PRIVATE ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends ${webview2_SOURCE_DIR}/build/native/include)
   target_compile_options(Glass PRIVATE /utf-8 /Zi)
+  # le nom sous lequel Glass tourne : Discord prend Glass.exe pour un jeu (voir wWinMain)
+  add_custom_command(TARGET Glass POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:Glass> $<TARGET_FILE_DIR:Glass>/GlassPlayer.exe)
   # C++/WinRT (encart multimédia, notifications) : en C++17 il inclut <experimental/coroutine>, refusé par Visual Studio 2026
   set_source_files_properties(win.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20;/Zc:char8_t-")
   target_link_options(Glass PRIVATE /DEBUG /OPT:REF /OPT:ICF)  # .pdb pour le rapport de plantage (crash.txt)
   target_compile_definitions(Glass PRIVATE UNICODE _UNICODE NOMINMAX)
   target_link_libraries(Glass PRIVATE nlohmann_json::nlohmann_json
-    dbghelp d3d11 d3dcompiler dwmapi winmm mfplat mfreadwrite mfuuid wininet windowscodecs shlwapi propsys version windowsapp gdiplus
+    dbghelp d3d11 dcomp d3dcompiler dwmapi winmm mfplat mfreadwrite mfuuid wininet windowscodecs shlwapi propsys version windowsapp gdiplus
     ${webview2_SOURCE_DIR}/build/native/x64/WebView2LoaderStatic.lib)
 else()
   # macOS : GLFW + OpenGL pour la fenêtre, AVFoundation pour le son, WKWebView pour le lecteur Spotify
